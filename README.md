@@ -297,6 +297,20 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.3.0 (2026-11-29)
+
+- Online Versus on [Overtime](https://github.com/MatusRiedl/nhl19-pc-online-overtime)'s community
+  servers with a ShadNet account: **Online play** → **Overtime online** in the launcher (see
+  [Online](#online)). Added by Matus Riedl
+- Fixed a crash in Franchise after "Too few players" (Overtime's patch R1, now on for everyone)
+- Fixed a rare crash in the graphics code, seen once during an online match
+- **Clear shader cache** no longer leaves the game without a cache folder
+
+### v0.2.3 (2026-11-19)
+
+- Fixed crashes and hangs during play and at start-up, including the spinner after the EA SPORTS
+  intro: some instructions that use the same short-lived value read it from the wrong place
+
 ### v0.2.2 (2026-11-14)
 
 - Fixed a crash when the game's watchdog (HangMonitor) notices a slow thread: it read that
