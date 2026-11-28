@@ -2,7 +2,7 @@
 this build has only been compiled, never run. It may not start at all. If you try it, please report
 what happened, even if it worked: see "Reporting" below.
 
-It's the same NHL 19 port as the Windows v0.2.1 release, built for Linux: the same game fixes and
+It's the same NHL 19 port as the Windows v0.3.0 release, built for Linux: the same game fixes and
 settings, hold ○ for 2 seconds to quit, and the AMD-only instruction emulation for Intel CPUs.
 It opens a launcher window (new, also in testing on Windows) for the game folder and the
 settings, which works with a mouse, a keyboard or a controller.
@@ -25,6 +25,19 @@ The tar.gz has the same contents, for systems without AppImage support: unpack i
 
 Settings: `~/.local/share/NHL19Native/sacredfire.ini`. Saves: `~/.local/share/NHL19Native/user`.
 Logs: a `logs` folder beside the AppImage.
+
+**Online (Overtime)**
+
+Online Versus on [Overtime](https://github.com/MatusRiedl/nhl19-pc-online-overtime)'s community
+servers works the same way as on Windows, with your ShadNet account (the free account shadPS4 uses):
+1. In the launcher's **Online** tab, set **Online play** to **Overtime online** and enter your
+   ShadNet ID and password. On Linux the password is kept in your settings file, readable only by
+   you.
+2. Press **Play**, then go to **Online Versus** in the game.
+
+It needs OpenSSL 3 (`libssl.so.3`, installed on most current distributions). Without it the game
+can't connect, and the log says so. Puck Peak's Discord (gg.puckpeak.com) is the place to find
+opponents.
 
 **Reporting**
 
