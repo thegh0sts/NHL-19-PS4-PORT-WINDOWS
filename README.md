@@ -305,6 +305,15 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.3.1 (2026-12-03)
+
+- The Windows download now really contains v0.3.0's changes (Overtime online, the Franchise fix):
+  v0.3.0's zip was an older build by mistake
+- NHL 19 Europe (CUSA11116, the 1.60 backport) is recognised: it runs the same program as the North
+  American version
+- **Update folder** in the launcher, for an update dumped somewhere else than beside the game; base
+  game and update folders under release names (`…-V0100`, `…-V0160`) are paired automatically
+
 ### v0.3.0 (2026-11-29)
 
 - Online Versus on [Overtime](https://github.com/MatusRiedl/nhl19-pc-online-overtime)'s community
