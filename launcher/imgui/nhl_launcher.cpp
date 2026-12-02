@@ -21,12 +21,17 @@
 #include "imgui_impl_sdlrenderer3.h"
 
 #include "game.h"
+#ifndef GAME_TITLE_ID_2 // a game.h without a second dump (the NHL 21 port's copy)
+#define GAME_TITLE_ID_2 GAME_TITLE_ID
+#define GAME_REGION_2 GAME_REGION
+#endif
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <regex>
 #include <string>
 #ifdef _WIN32
 #include <windows.h>
@@ -271,6 +276,7 @@ std::string PasswordFromIni(const std::string& value) {
 
 struct Settings {
     std::string game, gamepad, log_dir, online_mode;
+    std::string update;  // the update's folder when it is not beside the game folder (empty: found there)
     char player[17] = "";
     char shadnet_id[17] = "", shadnet_password[128] = "";  // Overtime online: the player's ShadNet account
     int language = 0, resolution = 1, display = 0, fps = 5, upscaler = 0, sharpness = 2;
@@ -283,6 +289,7 @@ struct Settings {
 
     void From(const Ini& ini) {
         game = ini.Get("game");
+        update = ini.Get("update");
         gamepad = ini.Get("gamepad");
         log_dir = ini.Get("log_dir");
         online_mode = ini.Get("online_mode");
@@ -304,6 +311,7 @@ struct Settings {
     }
     void To(Ini& ini) const {
         ini.Set("game", game);
+        ini.Set("update", update);
         ini.Set("gamepad", gamepad);
         ini.Set("player", player);
         ini.Set("language", kLanguageIds[language]);
@@ -326,7 +334,7 @@ struct Settings {
 };
 
 // ---- the game folder: what sce_sys/param.sfo says ----
-struct Sfo { std::string title, version; };
+struct Sfo { std::string title, version; };  // version: APP_VER, or VERSION when that is higher (a backport's)
 bool ReadSfo(const std::string& folder, Sfo& out) {
     size_t size = 0;
     auto* d = static_cast<unsigned char*>(SDL_LoadFile(Join(Join(folder, "sce_sys"), "param.sfo").c_str(), &size));
@@ -344,30 +352,105 @@ bool ReadSfo(const std::string& folder, Sfo& out) {
             std::string text(reinterpret_cast<const char*>(d + value), length);
             text = text.substr(0, text.find('\0'));
             if (name == "TITLE_ID") out.title = text;
-            else if (name == "APP_VER") out.version = text;
+            else if (name == "APP_VER") { if (text > out.version) out.version = text; }
+            else if (name == "VERSION") { if (text > out.version) out.version = text; }
         }
     }
     SDL_free(d);
     return ok;
 }
+// Release folders (EP0006-CUSA11116_00-NHLICEHOCKEY2019-A0100-V0100_CZAR, ...-V0160_CZAR): the
+// other releases of the same game beside a folder, as (version, folder); scripts/merge_update.py
+// pairs them the same way (the oldest is the base game, the newest the update).
+bool ReleaseKey(const std::string& name, std::string& game, int& version) {
+    static const std::regex release(R"((CUSA\d{5}).*-A(\d{4})-V(\d{4}))", std::regex::icase);
+    std::smatch m;
+    if (name.size() >= 7 && SDL_strcasecmp(name.c_str() + name.size() - 7, "-merged") == 0) return false;
+    if (!std::regex_search(name, m, release)) return false;
+    game = m[1].str() + "-A" + m[2].str();
+    for (auto& ch : game) ch = char(SDL_toupper(ch));
+    version = std::stoi(m[3].str());
+    return true;
+}
+struct Releases { std::string parent, self, game; std::vector<std::pair<int, std::string>> found; };
+SDL_EnumerationResult SDLCALL ReleaseEntry(void* data, const char*, const char* name) {
+    auto& r = *static_cast<Releases*>(data);
+    std::string game;
+    int version = 0;
+    const std::string path = Join(r.parent, name);
+    if (name != r.self && ReleaseKey(name, game, version) && game == r.game && IsFile(Join(path, "eboot.bin")))
+        r.found.emplace_back(version, path);
+    return SDL_ENUM_CONTINUE;
+}
+std::vector<std::pair<int, std::string>> OtherReleases(const std::string& folder, int& version) {
+    Releases r;
+    r.self = Basename(folder);
+    if (!ReleaseKey(r.self, r.game, version)) return {};
+    r.parent = Parent(folder);
+    SDL_EnumerateDirectory(r.parent.c_str(), ReleaseEntry, &r);
+    return r.found;
+}
+
 enum class FolderState { None, Ready, MergeOnPlay, NoUpdate, OtherGame, NotAGame };
 struct FolderCheck {
     FolderState state = FolderState::None;
     std::string message;
 };
-FolderCheck CheckFolder(const std::string& folder) {
+FolderCheck CheckFolder(const std::string& folder, const std::string& update = "") {
     FolderCheck c;
-    if (folder.empty()) { c.message = "Choose the " GAME_TITLE_ID " folder of your PS4 dump."; return c; }
+    if (folder.empty()) {
+        c.message = std::string(GAME_TITLE_ID_2) != GAME_TITLE_ID
+                        ? "Choose the " GAME_TITLE_ID " or " GAME_TITLE_ID_2 " folder of your PS4 dump."
+                        : "Choose the " GAME_TITLE_ID " folder of your PS4 dump.";
+        return c;
+    }
     Sfo sfo;
     if (!IsFile(Join(folder, "eboot.bin")) || !ReadSfo(folder, sfo)) {
         c.state = FolderState::NotAGame;
         c.message = "This isn't a PS4 game folder: choose the one with eboot.bin and sce_sys in it.";
         return c;
     }
-    if (sfo.title != GAME_TITLE_ID) {
+    if (sfo.title != GAME_TITLE_ID && sfo.title != GAME_TITLE_ID_2) {
         c.state = FolderState::OtherGame;
-        c.message = "This is " + sfo.title + ", not " GAME_NAME " " GAME_TITLE_ID " (" GAME_REGION ").";
+        c.message = std::string(GAME_TITLE_ID_2) != GAME_TITLE_ID
+                        ? "This is " + sfo.title + ", not " GAME_NAME " " GAME_TITLE_ID " (" GAME_REGION ") or " GAME_TITLE_ID_2
+                              " (" GAME_REGION_2 ")."
+                        : "This is " + sfo.title + ", not " GAME_NAME " " GAME_TITLE_ID " (" GAME_REGION ").";
         return c;
+    }
+    // The update folder the player chose (dumped somewhere else): merged over this folder at Play.
+    if (!update.empty() && update != folder) {
+        Sfo patch;
+        if (!IsFile(Join(update, "eboot.bin")) || !ReadSfo(update, patch)) {
+            c.state = FolderState::NoUpdate;
+            c.message = "The update folder has no eboot.bin and sce_sys: choose the folder of the dumped " GAME_UPDATE " update.";
+        } else if (patch.title != sfo.title) {
+            c.state = FolderState::NoUpdate;
+            c.message = "The update folder is " + patch.title + ", the game folder " + sfo.title + ": choose the update of this game.";
+        } else if (patch.version < GAME_UPDATE) {
+            c.state = FolderState::NoUpdate;
+            c.message = "The update folder holds " + patch.version + ", not the " GAME_UPDATE " update.";
+        } else {
+            c.state = FolderState::MergeOnPlay;
+            c.message = "Game found, with update " + patch.version + " from the update folder: they're merged when you press Play.";
+        }
+        return c;
+    }
+    // Release folders: the base game and its update side by side under their release names.
+    int own = 0;
+    const auto releases = OtherReleases(folder, own);
+    for (const auto& [version, path] : releases) {
+        Sfo other;
+        if (version < own && ReadSfo(path, other)) {
+            c.state = FolderState::MergeOnPlay;
+            c.message = "Update " + sfo.version + " found, with the base game beside it: they're merged when you press Play.";
+            return c;
+        }
+        if (version > own && ReadSfo(path, other) && other.version >= GAME_UPDATE) {
+            c.state = FolderState::MergeOnPlay;
+            c.message = "Base game found, with update " + other.version + " beside it: they're merged when you press Play.";
+            return c;
+        }
     }
     if (sfo.version >= GAME_UPDATE) {
         c.state = FolderState::Ready;
@@ -394,9 +477,10 @@ FolderCheck CheckFolder(const std::string& folder) {
 std::mutex g_dialog_lock;
 std::string g_dialog_answer;
 bool g_dialog_answered = false;
-void SDLCALL FolderChosen(void*, const char* const* files, int) {
+bool g_dialog_update = false;  // the answer is the update folder (else the game folder)
+void SDLCALL FolderChosen(void* update, const char* const* files, int) {
     std::lock_guard<std::mutex> lock(g_dialog_lock);
-    if (files && files[0]) { g_dialog_answer = files[0]; g_dialog_answered = true; }
+    if (files && files[0]) { g_dialog_answer = files[0]; g_dialog_answered = true; g_dialog_update = update != nullptr; }
 }
 
 // ---- the game run ----
@@ -434,9 +518,10 @@ public:
         ini_.path = Join(places_.data, "sacredfire.ini");
         ini_.Load();
         settings_.From(ini_);
-        if (!Env("BB_GAME_DIR").empty()) settings_.game = Env("BB_GAME_DIR");
+        if (!Env("BB_GAME_DIR").empty()) settings_.game = Env("BB_GAME_DIR"), settings_.update.clear();  // its update: beside it
         SDL_strlcpy(folder_edit_, settings_.game.c_str(), sizeof folder_edit_);
-        check_ = CheckFolder(settings_.game);
+        SDL_strlcpy(update_edit_, settings_.update.c_str(), sizeof update_edit_);
+        check_ = CheckFolder(settings_.game, settings_.update);
         const std::string tab = Env("BB_LAUNCHER_TAB");
         if (!tab.empty()) forced_tab_ = std::atoi(tab.c_str());
     }
@@ -531,6 +616,20 @@ private:
         if (ImGui::Button("Browse...")) {
             const std::string start = settings_.game.empty() ? Env("HOME") : Parent(settings_.game);
             SDL_ShowOpenFolderDialog(FolderChosen, nullptr, window_, start.empty() ? nullptr : start.c_str(), false);
+        }
+        // The update, when it was dumped somewhere else (beside the game folder it is found).
+        ImGui::PushStyleColor(ImGuiCol_Text, kSteel);
+        ImGui::TextUnformatted("Update folder (only if it isn't beside the game folder)");
+        ImGui::PopStyleColor();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - browse_w - ImGui::GetStyle().ItemSpacing.x);
+        if (ImGui::InputTextWithHint("##update", "Found beside the game folder", update_edit_, sizeof update_edit_)) {
+            SetUpdate(update_edit_);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##update")) {
+            const std::string start = !settings_.update.empty() ? Parent(settings_.update)
+                                      : !settings_.game.empty() ? Parent(settings_.game) : Env("HOME");
+            SDL_ShowOpenFolderDialog(FolderChosen, this, window_, start.empty() ? nullptr : start.c_str(), false);
         }
         const bool good = check_.state == FolderState::Ready || check_.state == FolderState::MergeOnPlay;
         const ImVec4 colour = check_.state == FolderState::None ? kSteel : good ? kOk :
@@ -746,12 +845,21 @@ private:
     void SetGame(const std::string& folder) {
         settings_.game = Trim(folder);
         SDL_strlcpy(folder_edit_, settings_.game.c_str(), sizeof folder_edit_);
-        check_ = CheckFolder(settings_.game);
+        check_ = CheckFolder(settings_.game, settings_.update);
+        Save();
+    }
+    void SetUpdate(const std::string& folder) {
+        settings_.update = Trim(folder);
+        SDL_strlcpy(update_edit_, settings_.update.c_str(), sizeof update_edit_);
+        check_ = CheckFolder(settings_.game, settings_.update);
         Save();
     }
     void PollDialog() {
         std::lock_guard<std::mutex> lock(g_dialog_lock);
-        if (g_dialog_answered) { g_dialog_answered = false; SetGame(g_dialog_answer); }
+        if (g_dialog_answered) {
+            g_dialog_answered = false;
+            if (g_dialog_update) SetUpdate(g_dialog_answer); else SetGame(g_dialog_answer);
+        }
     }
     void OpenFolder(const std::string& folder) {
         SDL_CreateDirectory(folder.c_str());
@@ -764,7 +872,7 @@ private:
     }
 
     void Play() {
-        check_ = CheckFolder(settings_.game);
+        check_ = CheckFolder(settings_.game, settings_.update);
         if (check_.state != FolderState::Ready && check_.state != FolderState::MergeOnPlay) return;
         if (!IsFile(places_.starter)) {
             Report(Basename(places_.starter) + " is missing beside the launcher: unpack the whole release again.", kBad);
@@ -804,7 +912,7 @@ private:
     FolderCheck check_;
     Run run_;
     std::vector<Gamepad> gamepads_;
-    char folder_edit_[2048] = "";
+    char folder_edit_[2048] = "", update_edit_[2048] = "";
     int forced_tab_ = -1;
     unsigned frames_ = 0;
 };

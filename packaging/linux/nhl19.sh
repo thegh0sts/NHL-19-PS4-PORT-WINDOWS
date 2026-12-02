@@ -44,6 +44,7 @@ play=0
 if [[ ${1:-} == --play ]]; then play=1; shift; fi
 if [[ $# -gt 0 && -d $1 ]]; then
     ini_value game "$(cd -- "$1" && pwd)"; shift; play=1
+    ini_value update ''  # its update: beside it
 fi
 # Without --play or a folder: the launcher window, when there is a display to show it on.
 if (( !play )) && [[ -x $here/bin/nhl19-launcher && ( -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ) ]]; then
@@ -54,16 +55,18 @@ game=$(ini_value game)
 if [[ -z $game && -f $data/game-folder ]]; then game=$(cat "$data/game-folder"); fi  # the first test build's
 if [[ -z $game ]]; then
     if command -v zenity >/dev/null; then
-        game=$(zenity --file-selection --directory --title 'NHL 19: choose your game folder (CUSA11126)' 2>/dev/null) || exit 1
+        game=$(zenity --file-selection --directory --title 'NHL 19: choose your game folder (CUSA11126 or CUSA11116)' 2>/dev/null) || exit 1
     elif command -v kdialog >/dev/null; then
-        game=$(kdialog --getexistingdirectory "$HOME" --title 'NHL 19: choose your game folder (CUSA11126)' 2>/dev/null) || exit 1
+        game=$(kdialog --getexistingdirectory "$HOME" --title 'NHL 19: choose your game folder (CUSA11126 or CUSA11116)' 2>/dev/null) || exit 1
     else
         sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1
     fi
     ini_value game "$game"
 fi
-[[ -f $game/eboot.bin ]] || { say "no eboot.bin in $game: choose the CUSA11126 folder of your dump."; exit 1; }
-game=$(python3 "$here/scripts/merge_update.py" "$game" | tail -1) || { say 'merging the 1.60 update into the game folder failed.'; exit 1; }
+[[ -f $game/eboot.bin ]] || { say "no eboot.bin in $game: choose the CUSA11126 or CUSA11116 folder of your dump."; exit 1; }
+# The launcher's update folder (an update dumped somewhere else); empty: found beside the game folder.
+game=$(python3 "$here/scripts/merge_update.py" "$game" "$(ini_value update)" | tail -1) ||
+    { say 'merging the 1.60 update into the game folder failed.'; exit 1; }
 
 # The launcher's settings as the game's variables (the Windows launcher's mapping), then
 # nhl19.conf's; a variable already set (the environment, or the line before) wins.

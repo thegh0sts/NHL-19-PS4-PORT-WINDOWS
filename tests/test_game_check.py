@@ -81,6 +81,16 @@ class GameCheckTests(unittest.TestCase):
                     self.assertEqual(game_check.profile(game)['variant'], '5.05')
                     self.assertIn('libSceFios2.prx', game_check.profile(game)['modules'])
 
+    def test_eu_backport_passes(self):
+        # NHL 19 CUSA11116 1.60 as the 5.05 backport leaves it: param.sfo says APP_VER 01.00 (VERSION
+        # 01.60); its image is in SUPPORTED, so the version does not matter.
+        game = self.game('CUSA11116', '01.00')
+        eu = next(p for p in game_check.SUPPORTED.values() if p['title'] == 'CUSA11116')
+        self.assertEqual(game_check.problem(game), ('missing_update', 'CUSA11116', '01.00'))
+        with mock.patch.object(game_check, 'SUPPORTED', {game_check.image_sha256(game): eu}):
+            self.assertIsNone(game_check.executable_problem(game))
+            self.assertEqual(game_check.profile(game)['name'], 'nhl19')
+
     def test_profile_guess_with_the_check_skipped(self):
         game = self.game('CUSA11126', '01.00')
         self.assertIsNone(game_check.profile(game))

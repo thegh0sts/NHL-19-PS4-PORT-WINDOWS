@@ -8,8 +8,8 @@ It's a fork of [GNSB's UFC 3 port](https://github.com/GNSB/UFC-3-PS4-PORT-LINUX-
 run on EA's Ignite engine, so most of the work carries over.
 
 > [!IMPORTANT]
-> This project contains **no game files**. You need your own PS4 copy of the game (**CUSA11126**,
-> with update 1.60), dumped from your own console. Game files, and files made from them such as
+> This project contains **no game files**. You need your own PS4 copy of the game (**CUSA11126**
+> or **CUSA11116**, with update 1.60), dumped from your own console. Game files, and files made from them such as
 > `boot-linked.bin`, must not be shared.
 
 > [!WARNING]
@@ -68,6 +68,10 @@ Found a problem? See [Reporting problems](#reporting-problems).
 | Serial | Region | Update | Status |
 |---|---|---|---|
 | **CUSA11126** | North America (UP0006) | 01.60 | Tested |
+| **CUSA11116** | Europe (EP0006) | 01.60 (the 5.05 backport) | Recognised, testing |
+
+The European 1.60 update runs the same program as the North American one: the 5.05 backport only
+changes its firmware number, so every fix and patch applies to both.
 
 The port recognises the game by a fingerprint of its executable, so other regions or updates are
 refused until they're added. Reports are welcome. You can find a dump's serial in its
@@ -79,8 +83,10 @@ refused until they're added. Reports are welcome. You can find a dump's serial i
    outside OneDrive-synced folders, for example `C:\Games\NHL19Native`.
 2. Run `NHL19.exe`.
 3. Choose your game folder: the one with `eboot.bin` in it. If the base game and the 1.60 update
-   are separate folders side by side (`CUSA11126` and `CUSA11126-patch`), choose the base game:
-   the launcher merges them once, with links that take no extra space.
+   are separate folders side by side (`CUSA11126` and `CUSA11126-patch`, or two release folders
+   whose names end `-V0100` and `-V0160`), choose the base game: the launcher merges them once,
+   with links that take no extra space. If the update is somewhere else, choose it under
+   **Update folder**.
 4. Click **Play**. The first start prepares the files the loader needs from *your* game, which
    takes a little while; later starts are quicker.
 

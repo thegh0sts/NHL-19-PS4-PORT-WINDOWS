@@ -4,6 +4,9 @@
 PKG extractors usually leave the base game and its update side by side:
     <dir>/CUSA06534          (base 1.00)
     <dir>/CUSA06534-patch    (update 1.14; also -PATCH, -update, -UPDATE)
+or under release names, paired by serial and version (the higher version is the update):
+    <dir>/EP0006-CUSA11116_00-NHLICEHOCKEY2019-A0100-V0100_CZAR
+    <dir>/EP0006-BACKPORT_5.05_CUSA11116_00-NHLICEHOCKEY2019-A0100-V0160_CZAR
 This makes <dir>/CUSA06534-merged next to them: every base file hard-linked (no extra disk
 space; the base folder is never written), then every update file linked over it. On a volume
 without hard links the files are copied. A marker records the source folders and sizes, so later
@@ -12,12 +15,23 @@ folder unchanged when it has no update beside it (already merged).
 """
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
 SUFFIXES = ('-patch', '-update', '_patch', '_update', ' patch', ' update')
 MARKER = '.merged_update.json'
+RELEASE = re.compile(r'(CUSA\d{5}).*-A(\d{4})-V(\d{4})', re.IGNORECASE)
+
+
+def release_key(name: str):
+    """(serial, app version, version) from a release name such as
+    EP0006-CUSA11116_00-NHLICEHOCKEY2019-A0100-V0160_CZAR, else None."""
+    m = RELEASE.search(name)
+    if not m or name.lower().endswith('-merged'):
+        return None
+    return m.group(1).upper(), m.group(2), int(m.group(3))
 
 
 def split(folder: Path):
@@ -33,6 +47,19 @@ def split(folder: Path):
         if entry.is_dir() and entry != folder and entry.name.lower() in (name.lower() + s for s in SUFFIXES):
             if (entry / 'eboot.bin').is_file():
                 return folder, entry
+    key = release_key(name)
+    if key and folder.parent.is_dir():
+        same = []  # (version, folder) of the other releases of this game
+        for entry in folder.parent.iterdir():
+            other = release_key(entry.name)
+            if entry != folder and other and other[:2] == key[:2] and (entry / 'eboot.bin').is_file():
+                same.append((other[2], entry))
+        later = [s for s in same if s[0] > key[2]]
+        if later:  # the base game: its newest update
+            return folder, max(later, key=lambda s: s[0])[1]
+        earlier = [s for s in same if s[0] < key[2]]
+        if earlier:  # the update: over the oldest release, the base game
+            return min(earlier, key=lambda s: s[0])[1], folder
     return folder, None
 
 
@@ -91,11 +118,20 @@ def merge(base: Path, update: Path) -> Path:
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit('usage: merge_update.py <game folder>')
+    # merge_update.py <game folder> [<update folder>]: the update folder (the launcher's "Update
+    # folder") is for an update dumped somewhere else; empty or the game folder itself: found beside it.
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit('usage: merge_update.py <game folder> [<update folder>]')
     folder = Path(sys.argv[1])
     if not (folder / 'eboot.bin').is_file():
         raise SystemExit(f'No eboot.bin in {folder}')
+    chosen = sys.argv[2].strip() if len(sys.argv) == 3 else ''
+    if chosen and Path(chosen).resolve() != folder.resolve():
+        update = Path(chosen)
+        if not (update / 'eboot.bin').is_file():
+            raise SystemExit(f'No eboot.bin in the update folder {update}: choose the folder of the dumped update')
+        print(merge(folder, update))
+        return
     base, update = split(folder)
     print(merge(base, update) if update else folder)
 

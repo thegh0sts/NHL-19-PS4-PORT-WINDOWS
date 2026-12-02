@@ -39,6 +39,9 @@
 #include <iphlpapi.h>
 #include <windows.h>
 #include <commctrl.h>
+#ifndef EM_SETCUEBANNER /* the grey hint in an empty edit (Common Controls 6) */
+#define EM_SETCUEBANNER 0x1501
+#endif
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shlwapi.h>
@@ -61,6 +64,7 @@ static wchar_t python[PATHW], game_exe[PATHW], caps_exe[PATHW];
 /* ---- settings (<data>\sacredfire.ini) ---- */
 typedef struct {
     wchar_t game[PATHW], gamepad[128], player[32];
+    wchar_t update[PATHW]; /* the update's folder when it is not beside the game folder (empty: found there) */
     /* Online play: offline, join the server at join_address, or host one at host_address (an
      * IPv4 address of this PC the friend reaches: LAN or VPN). BB_ONLINE_SERVER is the one in use. */
     int online_mode;
@@ -264,6 +268,7 @@ static void settings_load(void) {
         if (!eq) continue;
         *eq = 0; const wchar_t *value = eq + 1;
         if (!wcscmp(line, L"game")) wcsncpy(settings.game, value, PATHW - 1);
+        else if (!wcscmp(line, L"update")) wcsncpy(settings.update, value, PATHW - 1);
         else if (!wcscmp(line, L"gamepad")) wcsncpy(settings.gamepad, value, 127);
         else if (!wcscmp(line, L"player")) wcsncpy(settings.player, value, 16);
         else if (!wcscmp(line, L"online_server")) wcsncpy(settings.join_address, value, 255); /* Join's address */
@@ -302,6 +307,7 @@ static void settings_save(void) {
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
     wchar_t password[1024]; password_encode(settings.shadnet_password, password, COUNT(password));
     fwprintf(f, L"shadnet_id=%ls\nshadnet_password=%ls\n", settings.shadnet_id, password);
+    fwprintf(f, L"update=%ls\n", settings.update);
     fwprintf(f, L"game=%ls\ngamepad=%ls\nneo=%d\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
                 L"resolution=%d\nfps_limit=%ls\npresent_mode=%d\nupscaler=%d\nsharpness=%d\ndisplay=%d\nskip_movies=%d\nlanguage=%ls\nlog_dir=%ls\n",
              settings.game, settings.gamepad, settings.neo, settings.fullscreen, settings.clear_cache, settings.validation,
@@ -865,16 +871,18 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     wchar_t eboot[PATHW]; join(eboot, PATHW, game, L"eboot.bin");
     if (!game[0] || !exists(eboot)) {
         wchar_t m[PATHW + 128];
-        _snwprintf(m, PATHW + 128, L"No eboot.bin in \"%ls\": choose the game folder (CUSA11126, with CUSA11126-patch beside it or merged in).", game);
+        _snwprintf(m, PATHW + 128, L"No eboot.bin in \"%ls\": choose the game folder (CUSA11126 or CUSA11116, with its 1.60 update beside it or merged in).", game);
         m[PATHW + 127] = 0; fail(m); return 2;
     }
-    /* Base and update side by side (CUSA11126 + CUSA11126-patch, as PKG extractors leave them):
-     * merge_update.py links them into CUSA11126-merged once, and that folder is played. */
+    /* Base and update side by side (CUSA11126 + CUSA11126-patch, as PKG extractors leave them, or
+     * two release folders such as ...CUSA11116...-V0100 and -V0160): merge_update.py links them into
+     * <base>-merged once, and that folder is played. */
     static wchar_t merged_game[PATHW];
     {
         static char merged[PATHW * 3];
-        const wchar_t *args[] = {game};
-        if (script(L"scripts", L"merge_update.py", args, 1, merged, sizeof(merged))) {
+        /* The player's update folder, when it was dumped somewhere else than beside the game. */
+        const wchar_t *args[] = {game, settings.update};
+        if (script(L"scripts", L"merge_update.py", args, settings.update[0] ? 2 : 1, merged, sizeof(merged))) {
             logf("%s", merged);
             fail(L"Merging the 1.60 update into the game folder failed (see the log).");
             return 2;
@@ -895,7 +903,7 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
             logf("%s", profile);
             fail(strstr(profile, "missing or damaged")
                  ? L"The game check failed (see the log): some game files are missing or damaged. Extract the game and the 1.60 update again."
-                 : L"The game check failed (see the log): the folder is not NHL 19 CUSA11126 with the 1.60 update (CUSA11126-patch) beside it or merged in.");
+                 : L"The game check failed (see the log): the folder is not NHL 19 (CUSA11126 or CUSA11116) with the 1.60 update beside it or merged in.");
             return 2;
         }
         trim(profile);
@@ -1093,8 +1101,11 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     logw(L"NHL 19: window %ls, FSR 1.0 %ls, RCAS %ls (attenuation %ls), readbacks %ls (2 = precise)\n",
          env_or(L"BB_WINDOW_SIZE", L"= output"), env_or(L"BB_FSR1", L"0"), env_or(L"BB_RCAS", L"?"), env_or(L"BB_RCAS_ATTENUATION", L"?"), env_or(L"BB_READBACKS", L"?"));
     if (settings.clear_cache || !wcscmp(env_or(L"BB_CLEAR_SHADER_CACHE", L"0"), L"1")) {
-        wchar_t cache[PATHW]; join(cache, PATHW, env_or(L"BB_USER_DIR", user_dir), L"cache\\CUSA11126");
-        if (exists(cache)) {
+        /* The cache folder is named after the dump's serial (param.sfo TITLE_ID): US and EU. */
+        static const wchar_t *const serials[] = {L"cache\\CUSA11126", L"cache\\CUSA11116"};
+        for (int i = 0; i < 2; ++i) {
+            wchar_t cache[PATHW]; join(cache, PATHW, env_or(L"BB_USER_DIR", user_dir), serials[i]);
+            if (!exists(cache)) continue;
             wchar_t command[PATHW + 64]; _snwprintf(command, PATHW + 64, L"cmd.exe /c rd /s /q \"%ls\"", cache); command[PATHW + 63] = 0;
             run(command, NULL, 0, 0, INFINITE);
         }
@@ -1312,7 +1323,7 @@ static void add_to_steam(void) {
 }
 
 /* ---- the window ---- */
-enum { ID_GAME = 100, ID_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
+enum { ID_GAME = 100, ID_BROWSE, ID_UPDATE, ID_UPDATE_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
        ID_PLAY, ID_STOP, ID_STEAM, ID_LOGS, ID_DATA, ID_LOG, ID_SHADNET_ID, ID_SHADNET_PASSWORD, ID_DISCORD, ID_LAST };
 static HWND controls[ID_LAST - 100];
 static int running;
@@ -1464,7 +1475,7 @@ static void paint_window(HDC dc, RECT client) {
     SelectObject(dc, font_title); SetTextColor(dc, C_GOLD);
     DrawTextW(dc, L"NHL 19 \x2014 native PC port", -1, &t, DT_SINGLELINE | DT_LEFT | DT_BOTTOM | DT_NOPREFIX | DT_END_ELLIPSIS);
     char version[256]; read_version(version, sizeof(version));
-    wchar_t line[160]; _snwprintf(line, 160, L"PS4 CUSA11126 \x00B7 SacredFire %hs \x00B7 your own game dump required", version); line[159] = 0;
+    wchar_t line[160]; _snwprintf(line, 160, L"PS4 CUSA11126 / CUSA11116 \x00B7 SacredFire %hs \x00B7 your own game dump required", version); line[159] = 0;
     t.top = sx(70); t.bottom = sx(90);
     SelectObject(dc, ui_font); SetTextColor(dc, C_TEXT_DIM);
     DrawTextW(dc, line, -1, &t, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
@@ -1850,6 +1861,7 @@ static void copy_host_address(void) {
 }
 static void read_controls(void) {
     GetWindowTextW(control(ID_GAME), settings.game, PATHW); trimw(settings.game);
+    GetWindowTextW(control(ID_UPDATE), settings.update, PATHW); trimw(settings.update);
     {
         /* The PS4 allows 16 characters; the game reads them as bytes: printable ASCII only. */
         wchar_t name[64]; GetWindowTextW(control(ID_PLAYER), name, 64); trimw(name);
@@ -2025,7 +2037,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         else if (id == ID_HOSTSCAN && !running) fill_host_addresses();
         else if (id == ID_COPYHOST) copy_host_address();
         else if (id == ID_DISCORD) ShellExecuteW(window, L"open", OVERTIME_DISCORD, NULL, NULL, SW_SHOWNORMAL);
-        else if (id == ID_BROWSE) { wchar_t folder[PATHW]; if (pick_folder(L"The game folder (CUSA11126; CUSA11126-patch beside it is merged automatically)", folder)) {
+        else if (id == ID_UPDATE_BROWSE) { wchar_t folder[PATHW];
+            if (pick_folder(L"The 1.60 update folder (only when it isn't beside the game folder)", folder)) SetWindowTextW(control(ID_UPDATE), folder); }
+        else if (id == ID_BROWSE) { wchar_t folder[PATHW]; if (pick_folder(L"The game folder (CUSA11126 or CUSA11116; the 1.60 update beside it is merged automatically)", folder)) {
             SetWindowTextW(control(ID_GAME), folder);
             banner_load(folder); RECT banner = {0, 0, sx(CLIENT_W), sx(BANNER_H)}; InvalidateRect(window, &banner, FALSE);
         } }
@@ -2203,9 +2217,14 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     }
     /* GAME (left column; content x 28..430) */
     int y = 134 + 34;
-    label(L"Game folder (CUSA11126, with CUSA11126-patch beside it)", 28, y, 402); y += 26;
-    edit(settings.game, 28, y, 306, ID_GAME);
-    button(L"Browse...", 342, y, 88, 24, ID_BROWSE); y += 32;
+    label(L"Game folder", 28, y, 118);
+    edit(settings.game, 150, y, 184, ID_GAME);
+    button(L"Browse...", 342, y, 88, 24, ID_BROWSE); y += 30;
+    /* The 1.60 update, when it was dumped somewhere else (beside the game folder it is found). */
+    label(L"Update folder", 28, y, 118);
+    edit(settings.update, 150, y, 184, ID_UPDATE);
+    SendMessageW(control(ID_UPDATE), EM_SETCUEBANNER, TRUE, (LPARAM)L"Found beside the game folder");
+    button(L"Browse...", 342, y, 88, 24, ID_UPDATE_BROWSE); y += 32;
     label(L"Player name", 28, y, 118);
     edit(settings.player[0] ? settings.player : L"Player 1", 150, y, 280, ID_PLAYER);
     SendMessageW(control(ID_PLAYER), EM_SETLIMITTEXT, 16, 0); y += 30;
@@ -2362,8 +2381,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
         if (log_file) fclose(log_file);
         return result;
     }
-    if (game_argument) { wcsncpy(settings.game, game_argument, PATHW - 1); settings.game[PATHW - 1] = 0; }
-    else if (env_or(L"BB_GAME_DIR", NULL)) { wcsncpy(settings.game, env_or(L"BB_GAME_DIR", L""), PATHW - 1); settings.game[PATHW - 1] = 0; }
+    /* Another game folder given: the saved update folder belongs to the saved game folder. */
+    if (game_argument) { wcsncpy(settings.game, game_argument, PATHW - 1); settings.game[PATHW - 1] = 0; settings.update[0] = 0; }
+    else if (env_or(L"BB_GAME_DIR", NULL)) {
+        wcsncpy(settings.game, env_or(L"BB_GAME_DIR", L""), PATHW - 1); settings.game[PATHW - 1] = 0; settings.update[0] = 0;
+    }
     if (play_now) {
         open_log_file(NULL);
         if (!settings.game[0]) { fail(L"No game folder: start the launcher once to choose it, or use --game <folder>."); return 2; }

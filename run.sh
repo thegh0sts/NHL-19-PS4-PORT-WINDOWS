@@ -56,13 +56,15 @@ profile=$("$PYTHON" scripts/game_check.py "$game") || { echo "$profile" >&2; exi
 # The update's build (5.05, 6.72+ or ?): the address-keyed diagnostics know the 5.05 build only.
 export BB_GAME_VARIANT=$("$PYTHON" scripts/game_check.py "$game" --variant 2>/dev/null || echo '?')
 export BB_GAME_PROFILE=${profile:-ufc3}
-# The title, update version and modules to link come from the game check's profile.
+# The update version and modules to link come from the game check's profile; the title from the
+# dump's param.sfo (NHL 19: CUSA11126 or CUSA11116, the name of its shader cache folder).
 read -r title app_version modules < <("$PYTHON" - "$game" <<'PY'
 import sys
 sys.path.insert(0, 'scripts')
 import game_check
 p = game_check.profile(sys.argv[1]) or {}
-print(p.get('title', 'CUSA06534'), p.get('version', '01.14'), ' '.join(p.get('modules', ('libc.prx', 'libSceFios2.prx'))))
+title = game_check.sfo_info(sys.argv[1]).get('TITLE_ID') or p.get('title', 'CUSA06534')
+print(title, p.get('version', '01.14'), ' '.join(p.get('modules', ('libc.prx', 'libSceFios2.prx'))))
 PY
 ) || true
 title=${title:-CUSA06534} app_version=${app_version:-01.14} modules=${modules:-libc.prx libSceFios2.prx}

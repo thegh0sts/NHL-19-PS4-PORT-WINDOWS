@@ -30,6 +30,13 @@ SUPPORTED = {
         # EAWebKit (the embedded browser) is loaded by the online login with sceKernelLoadStartModule
         # (/app0/nhl/data/kettle/EAWebKit.prx): linked here, the runtime answers that load with it.
         modules=('libc.prx', 'libSceFios2.prx', 'nhl/data/kettle/eawebkit.prx'), patches=False),
+    # NHL 19 CUSA11116 (Europe, EP0006) 1.60 as the 5.05 backport (CZAR) leaves it: the US 1.60
+    # image byte for byte except the SDK version in its process parameters (0x05050001 for
+    # 0x05508001), so every address the port keys on holds. Its param.sfo says APP_VER 01.00 and
+    # VERSION 01.60. An untouched EU 1.60 executable is most likely the US image itself (above).
+    '2782218be901b1bc491dccac42f13ac5d701ed24ba7a3347ca4599f840713624': dict(
+        name='nhl19', title='CUSA11116', version='01.60', game='NHL 19 (Europe)', update='CUSA11116-patch',
+        modules=('libc.prx', 'libSceFios2.prx', 'nhl/data/kettle/eawebkit.prx'), patches=False),
 }
 BY_TITLE = {p['title']: p for p in SUPPORTED.values()}
 # Images that are known NOT to be 1.14: the base game's executable (1.00). With a 1.14 param.sfo
