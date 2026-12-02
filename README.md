@@ -1,3 +1,5 @@
+<img width="1672" height="941" alt="NHL_19_Recomp_Sports_Cover" src="https://github.com/user-attachments/assets/6eee6e20-2e0f-46b2-9eb0-a1c8c3c94c1c" />
+
 # NHL 19 PS4 Port for Windows
 
 This project runs the **PS4 version** of *EA SPORTS NHL 19* natively on Windows. It isn't an emulator
