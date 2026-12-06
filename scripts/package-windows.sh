@@ -87,6 +87,8 @@ cp "$root/downloads/aerolib.inl" "$stage/share/aerolib.inl"
 cp share/skip_movie.mkv "$stage/share/skip_movie.mkv"
 cp LICENSE "$stage/LICENSE"; cp "$root/bin/VERSION" "$stage/VERSION"
 cp packaging/windows/README-Windows.md "$stage/README-Windows.md"
+# The launcher's banner art (banner_load reads banner.png beside NHL19.exe), when the repo has one.
+[[ -f packaging/windows/banner.png ]] && cp packaging/windows/banner.png "$stage/banner.png"
 # Licences of what is in the archive.
 cp gpu/third_party/imgui/LICENSE.txt "$stage/licenses/Dear-ImGui-LICENSE.txt"
 cp third_party/LibAtrac9/LICENSE "$stage/licenses/LibAtrac9-LICENSE.txt" 2>/dev/null || cp third_party/LibAtrac9/LICENSE.md "$stage/licenses/LibAtrac9-LICENSE.md" 2>/dev/null || true

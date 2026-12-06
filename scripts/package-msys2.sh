@@ -116,6 +116,8 @@ cp "$aerolib" "$stage/share/aerolib.inl"
 [[ -f share/skip_movie.mkv ]] && cp share/skip_movie.mkv "$stage/share/skip_movie.mkv"
 cp LICENSE "$stage/LICENSE"; cp "$root/bin/VERSION" "$stage/VERSION"
 cp packaging/windows/README-Windows.md "$stage/README-Windows.md"
+# The launcher's banner art (banner_load reads banner.png beside NHL19.exe), when the repo has one.
+[[ -f packaging/windows/banner.png ]] && cp packaging/windows/banner.png "$stage/banner.png"
 
 # Licences: the submodules, then MSYS2's copies for the libraries it supplied.
 cp gpu/third_party/imgui/LICENSE.txt "$stage/licenses/Dear-ImGui-LICENSE.txt"

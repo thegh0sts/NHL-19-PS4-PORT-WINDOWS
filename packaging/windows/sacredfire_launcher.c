@@ -21,9 +21,12 @@
  * when started from one.
  * Command line: `--play` starts the game at once with the saved settings and no window (Steam
  * shortcuts); `--game <folder>` sets the folder; other arguments go to the game.
- * Look (UFC-28): the colours of the UFC 3 retail cover (near-black, gold, UFC red for Play/Stop),
- * owner-drawn buttons and check boxes, sections drawn by the window; the banner shows the game's
- * own sce_sys\icon0.png (or pic1.png) read with WIC from the user's dump: no EA art is shipped.
+ * Look: the player's game art across the top (banner.png beside this program, or the dump's own
+ * sce_sys\pic1.png, read with WIC: no EA art is shipped), a gold stripe, the title with the
+ * launcher version and game line, a row of tabs (Game, Display, Online, Controls, Advanced, Log) on a
+ * navy page of two columns of sections, < value > selectors for choices, switches for on/off, an orange
+ * Play. Updates: the newest GitHub
+ * release (scripts\self_update.py), shown in a strip under the header.
  * Game resolution 2K / 4K (experimental, UFC-45/46): PS4 Pro with a 3840x2160 VideoOut and the
  * scene patch of patches\experiments\ufc46-1440p / ufc45-4k; in game: VIDEO -> Favor Resolution.
  * Data (generated files, saves, shader cache, bbport.ini, logs): %LOCALAPPDATA%\SacredFire, or
@@ -83,6 +86,7 @@ typedef struct {
     /* The folder the run logs (and the frame/readback CSVs) go to; empty: <data>\logs.
      * BB_LOG_DIR wins over it. */
     wchar_t log_dir[PATHW];
+    int update_never; /* Advanced > Updates: Never (no check at start) */
 } Settings;
 static Settings settings = {.resolution = 1, .fps_mode = 5, .present_mode = 2, .upscaler = 0, .sharpness = 2, .skip_movies = 0};
 /* Choices of the Video panel (index = the saved value). */
@@ -116,14 +120,13 @@ static const wchar_t *const upscaler_names[] = {L"Off (bilinear)", L"AMD FSR 1.0
 static const wchar_t *const sharpness_names[] = {L"Off", L"Low", L"Medium", L"High"};
 static const wchar_t *const sharpness_attenuation[] = {L"2000", L"1000", L"500", L"200"};
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))
-/* The PS4 system language (BB_LANGUAGE, the system parameter the game reads): the languages
- * whose text the game ships (samplegame\data\kettle\loc: eng_us, fre_fr, ger_de, ita_it,
- * spa_es, spa_mx, por_br, pol_pl, rus_ru, jpn_jp, chi_hk), and Portuguese (Portugal), which it
- * has no text of. The first is the default; the id is saved (language=). */
+/* The PS4 system language (BB_LANGUAGE, the system parameter the game reads): NHL 19's text
+ * languages (the 1.60 executable's table: ENG_US, FRE_FR, GER_DE, SWE_SE, FIN_FI, CZE_CZ, RUS_RU),
+ * English as both US and UK. The first is the default; the id is saved (language=); an id saved for
+ * another language (the UFC 3 list) reads as the default. */
 static const wchar_t *const language_names[] = {
-    L"English (US)", L"French", L"German", L"Italian", L"Spanish (Spain)", L"Spanish (Latin America)",
-    L"Portuguese (Brazil)", L"Portuguese (Portugal)", L"Polish", L"Russian", L"Japanese", L"Chinese (Traditional)"};
-static const wchar_t *const language_ids[] = {L"1", L"2", L"4", L"5", L"3", L"20", L"17", L"7", L"16", L"8", L"0", L"10"};
+    L"English (US)", L"English (UK)", L"French", L"German", L"Swedish", L"Finnish", L"Czech", L"Russian"};
+static const wchar_t *const language_ids[] = {L"1", L"18", L"2", L"4", L"13", L"12", L"23", L"8"};
 static int language_index_of(const wchar_t *id) {
     for (int i = 0; i < COUNT(language_ids); ++i) if (!wcscmp(language_ids[i], id)) return i;
     return -1;
@@ -292,6 +295,7 @@ static void settings_load(void) {
         else if (!wcscmp(line, L"sharpness")) settings.sharpness = clampi(_wtoi(value), COUNT(sharpness_names));
         else if (!wcscmp(line, L"skip_movies")) settings.skip_movies = _wtoi(value);
         else if (!wcscmp(line, L"log_dir")) wcsncpy(settings.log_dir, value, PATHW - 1);
+        else if (!wcscmp(line, L"update_check")) settings.update_never = !_wtoi(value);
         else if (!wcscmp(line, L"display")) settings.display = clampi(_wtoi(value), COUNT(display_names));
         else if (!wcscmp(line, L"language")) { const int i = language_index_of(value); if (i >= 0) settings.language = i; }
     }
@@ -307,7 +311,7 @@ static void settings_save(void) {
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
     wchar_t password[1024]; password_encode(settings.shadnet_password, password, COUNT(password));
     fwprintf(f, L"shadnet_id=%ls\nshadnet_password=%ls\n", settings.shadnet_id, password);
-    fwprintf(f, L"update=%ls\n", settings.update);
+    fwprintf(f, L"update=%ls\nupdate_check=%d\n", settings.update, !settings.update_never);
     fwprintf(f, L"game=%ls\ngamepad=%ls\nneo=%d\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
                 L"resolution=%d\nfps_limit=%ls\npresent_mode=%d\nupscaler=%d\nsharpness=%d\ndisplay=%d\nskip_movies=%d\nlanguage=%ls\nlog_dir=%ls\n",
              settings.game, settings.gamepad, settings.neo, settings.fullscreen, settings.clear_cache, settings.validation,
@@ -420,8 +424,10 @@ static void append_argument(wchar_t *line, size_t n, const wchar_t *argument) {
 }
 /* Runs a command line and waits; its output goes to the log, or into `captured` (then at most
  * `wait_ms`). Returns the exit code, 127 when it cannot start. */
+/* is_game: 1 the game (Stop ends it, game_process), 0 a step of Play (Stop ends it too), 2 a helper of
+ * the window that Stop leaves alone (the update check). */
 static DWORD run(wchar_t *line, char *captured, size_t capture_size, int is_game, DWORD wait_ms) {
-    if (stop_requested) return 130;
+    if (is_game != 2 && stop_requested) return 130;
     SECURITY_ATTRIBUTES inheritable = {.nLength = sizeof(inheritable), .bInheritHandle = TRUE};
     HANDLE read_end = NULL, write_end = NULL;
     if (!CreatePipe(&read_end, &write_end, &inheritable, 0)) { fail(L"CreatePipe failed"); return 127; }
@@ -436,11 +442,11 @@ static DWORD run(wchar_t *line, char *captured, size_t capture_size, int is_game
     }
     CloseHandle(process.hThread);
     CloseHandle(write_end);
-    if (is_game) game_process = process.hProcess;
+    if (is_game == 1) game_process = process.hProcess;
     size_t total = 0; DWORD got; char chunk[16384];
     for (;;) {
-        if (stop_requested || (is_game && server_failed())) TerminateProcess(process.hProcess, 1);
-        if (is_game) {
+        if ((is_game != 2 && stop_requested) || (is_game == 1 && server_failed())) TerminateProcess(process.hProcess, 1);
+        if (is_game == 1) {
             DWORD available = 0;
             if (!PeekNamedPipe(read_end, NULL, 0, NULL, &available, NULL)) break;
             if (!available) {
@@ -461,7 +467,7 @@ static DWORD run(wchar_t *line, char *captured, size_t capture_size, int is_game
     if (WaitForSingleObject(process.hProcess, wait_ms) == WAIT_TIMEOUT) TerminateProcess(process.hProcess, 1);
     DWORD code = 1;
     GetExitCodeProcess(process.hProcess, &code);
-    if (is_game) game_process = NULL;
+    if (is_game == 1) game_process = NULL;
     /* Windows could not load the program itself (its DLLs in bin\): say why in the log. */
     if (code == 0xC0000022u || code == 0xC0000135u || code == 0xC000007Bu || code == 0xC0000142u) {
         logw(L"%ls could not start: Windows error 0x%08lX (%ls).\n", line, code,
@@ -1324,60 +1330,114 @@ static void add_to_steam(void) {
 
 /* ---- the window ---- */
 enum { ID_GAME = 100, ID_BROWSE, ID_UPDATE, ID_UPDATE_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
-       ID_PLAY, ID_STOP, ID_STEAM, ID_LOGS, ID_DATA, ID_LOG, ID_SHADNET_ID, ID_SHADNET_PASSWORD, ID_DISCORD, ID_LAST };
+       ID_PLAY, ID_STOP, ID_STEAM, ID_LOGS, ID_DATA, ID_LOG, ID_SHADNET_ID, ID_SHADNET_PASSWORD, ID_DISCORD,
+       ID_UPD_CHECK, ID_UPD_AUTO, ID_UPD_NOTES, ID_UPD_APPLY, ID_LAST };
 static HWND controls[ID_LAST - 100];
 static int running;
 static float scale = 1.0f;
 static HFONT ui_font; /* Segoe UI at the system DPI (the Controls window uses it too) */
 static int sx(int v) { return (int)(v * scale + 0.5f); }
-static HWND make(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
-    HWND h_wnd = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, sx(x), sx(y), sx(w), sx(h), main_window, (HMENU)(INT_PTR)id,
-                                 GetModuleHandleW(NULL), NULL);
+/* The layout at 96 DPI (sx scales it), top to bottom: the player's game art; the header (the
+ * title on the left, the launcher version and the game line on the right); the update strip, only
+ * when a newer release is out (everything below it moves down by UPDATE_SHIFT); a row of tabs over
+ * their page; the footer with Play. A page has two columns of sections: an orange heading, then
+ * rows of a right-aligned name and its control. Choices are horizontal option selectors (Hos:
+ * < value >); on/off settings are switches. The page is as tall as Display's right column plus
+ * the same padding above and below it. */
+enum { CLIENT_W = 900, CLIENT_H = 693, ART_H = 217, HEADER_TOP = 217, STRIP_TOP = 273, STRIP_H = 42, UPDATE_SHIFT = 50,
+       TABS_TOP = 273, TAB_H = 34, PAGE_TOP = 307, PAGE_BOTTOM = 617, FOOTER_TOP = 617, PAGE_X = 28, PAGE_R = 872,
+       CONTENT_TOP = PAGE_TOP + 1 + 18, COL_L = PAGE_X + 1 + 22, COL_R = COL_L + 385 + 28, COL_W = 385,
+       LABEL_W = 140, FIELD_DX = 152, FIELD_W = 233, ROW_H = 38, CAP_W = 34 };
+static int body_shift; /* UPDATE_SHIFT while the update strip shows, else 0 */
+static int scroll_y, scroll_page, wheel_rest; /* see scroll_to */
+static int layout_h(void) { return CLIENT_H + body_shift; }
+enum { TAB_GAME, TAB_DISPLAY, TAB_ONLINE, TAB_CONTROLS, TAB_ADVANCED, TAB_LOG, TAB_COUNT };
+static const wchar_t *const tab_names[TAB_COUNT] = {L"Game", L"Display", L"Online", L"Controls", L"Advanced", L"Log"};
+enum { ID_HOS = 3000, ID_TAB = 3300 }; /* a Hos's parts: ID_HOS + selector * 4 + (0 previous, 1 value, 2 next) */
+static int building_tab = -1, current_tab = TAB_GAME;
+static HWND tab_buttons[TAB_COUNT];
+/* Window properties: the tab a control belongs to (+1), and "off" for one its page hides. */
+static const wchar_t prop_tab[] = L"NHL19.tab", prop_off[] = L"NHL19.off";
+static int tab_of(HWND h) { return (int)(INT_PTR)GetPropW(h, prop_tab) - 1; }
+/* Controls made while a page is built (building_tab) belong to that page and show with it. */
+static HWND make_px(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
+    const int visible = building_tab < 0 || building_tab == current_tab;
+    HWND h_wnd = CreateWindowExW(0, cls, text, WS_CHILD | (visible ? WS_VISIBLE : 0) | style, x, y, w, h, main_window,
+                                 (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     SendMessageW(h_wnd, WM_SETFONT, (WPARAM)ui_font, TRUE);
+    if (building_tab >= 0) SetPropW(h_wnd, prop_tab, (HANDLE)(INT_PTR)(building_tab + 1));
     if (id >= 100 && id < ID_LAST) controls[id - 100] = h_wnd;
     return h_wnd;
 }
+static HWND make(const wchar_t *cls, const wchar_t *text, DWORD style, int x, int y, int w, int h, int id) {
+    return make_px(cls, text, style, sx(x), sx(y), sx(w), sx(h), id);
+}
 static HWND control(int id) { return controls[id - 100]; }
+/* Shown or hidden by the page's own logic (online_controls); a hidden page keeps it hidden. */
+static void show_item(HWND h, int on) {
+    if (!h) return;
+    if (on) RemovePropW(h, prop_off); else SetPropW(h, prop_off, (HANDLE)1);
+    const int t = tab_of(h);
+    ShowWindow(h, on && (t < 0 || t == current_tab) ? SW_SHOWNA : SW_HIDE);
+}
+/* A control the window keeps for its value only (a Hos's combo box or check box). */
+static HWND hidden(HWND h) { RemovePropW(h, prop_tab); SetPropW(h, prop_off, (HANDLE)1); ShowWindow(h, SW_HIDE); return h; }
+static void set_text(HWND h, const wchar_t *text) {
+    wchar_t now[512];
+    if (!h) return;
+    GetWindowTextW(h, now, COUNT(now));
+    if (wcscmp(now, text)) SetWindowTextW(h, text);
+}
 
-/* ---- the look: the UFC 3 retail cover (near-black stadium, gold belts, UFC red) ----
- * The window paints the background, the banner and the sections; statics, edits and lists take
- * their colours from WM_CTLCOLOR*; buttons and check boxes are owner-drawn (the themed ones
- * ignore text colours). Red is for Play and Stop only. */
+/* ---- the look: the player's game art across the top, a gold stripe, navy pages, orange choices ----
+ * The window paints the background, the art, the header, the update strip and the page; statics,
+ * edits and lists take their colours from WM_CTLCOLOR*; buttons, tabs and toggle segments are
+ * owner-drawn (the themed ones ignore text colours). */
 #define HEX(v) RGB(((v) >> 16) & 255, ((v) >> 8) & 255, (v) & 255)
-#define C_BACKGROUND HEX(0x0B0B0D)
-#define C_PANEL HEX(0x16161A)
-#define C_BORDER HEX(0x2A2A30)
-#define C_INPUT HEX(0x1F1F25)
-#define C_LOG HEX(0x101013)
-#define C_GOLD HEX(0xC9A24A)
-#define C_GOLD_LIGHT HEX(0xE8C872)
-#define C_TEXT HEX(0xF2F2F2)
-#define C_TEXT_DIM HEX(0xA0A0A8)
-#define C_TEXT_OFF HEX(0x5C5C66)
-#define C_RED HEX(0xD20A0A)
-enum { CLIENT_W = 900, CLIENT_H = 884, BANNER_H = 120 };
-/* The sections, at 96 DPI (sx scales them). */
-static const struct { int x, y, w, h; const wchar_t *title; } panels[] = {
-    {16, 134, 426, 214, L"GAME"}, {16, 360, 426, 220, L"ONLINE"},
-    {458, 134, 426, 330, L"VIDEO"}, {458, 476, 426, 104, L"ADVANCED"},
-    {16, 592, 868, 88, L"LOGS"}};
+#define C_BACKGROUND HEX(0x0C1830)
+#define C_PANEL HEX(0x132548)
+#define C_BORDER HEX(0x33496F)
+#define C_INPUT HEX(0x0A1530)
+#define C_LOG HEX(0x08112A)
+#define C_BUTTON HEX(0x182C55)
+#define C_BUTTON_HOT HEX(0x22386A)
+#define C_STRIP HEX(0x1A3060)
+#define C_GOLD HEX(0xFF7A00)
+#define C_GOLD_LIGHT HEX(0xFFB21E)
+#define C_TAB_ON HEX(0xFF8A1F)
+#define C_TEXT HEX(0xEEF2FA)
+#define C_TEXT_SOFT HEX(0xC9D3E6)
+#define C_TEXT_DIM HEX(0x9FB0CC)
+#define C_TEXT_OFF HEX(0x5D6B8A)
+#define C_GREEN HEX(0x8FE08A)
+#define C_NAVY_INK HEX(0x10203F)
 static HBRUSH brush_background, brush_panel, brush_input, brush_log;
-static HFONT font_section, font_title, font_small, font_log, font_action;
-static int hot_id;                       /* the owner-drawn button under the mouse */
+static HFONT font_title, font_small, font_log, font_action, font_name, font_seg, font_strip, font_section, font_label;
+static HWND headings[24]; static int heading_count; /* section headings (orange) */
+static HWND menu_hint;                     /* Controls: the in-game menu keys */
+static HWND hot_window;                  /* the owner-drawn button under the mouse */
 static unsigned char check_state[ID_LAST - 100], is_check[ID_LAST - 100];
-static HWND notes[8]; static int note_count; /* secondary text */
+static HWND notes[64]; static int note_count; /* secondary text */
+static HWND game_status_note; static int game_status_kind; /* 0 plain, 1 found, 2 a problem */
 static HBITMAP banner_art; static int banner_art_w, banner_art_h;
+static void hos_refresh(void);
+/* 2K / 4K run in PS4 Pro mode: the choice shows on and locked; the user's own choice (neo_user)
+ * comes back with 720p / 1080p and is what sacredfire.ini keeps. */
+static int neo_user;
 static int checked(int id) { return check_state[id - 100]; }
 static void set_checked(int id, int on) {
     if (check_state[id - 100] == !!on) return;
     check_state[id - 100] = (unsigned char)!!on;
-    InvalidateRect(control(id), NULL, FALSE);
+    if (control(id)) InvalidateRect(control(id), NULL, FALSE);
+    hos_refresh();
 }
-static HFONT make_font(int height, int weight, const wchar_t *face) {
-    LOGFONTW f = {.lfHeight = -sx(height), .lfWeight = weight, .lfCharSet = DEFAULT_CHARSET, .lfQuality = CLEARTYPE_QUALITY};
+static HFONT make_font_style(int height, int weight, BYTE italic, const wchar_t *face) {
+    LOGFONTW f = {.lfHeight = -sx(height), .lfWeight = weight, .lfItalic = italic, .lfCharSet = DEFAULT_CHARSET,
+                  .lfQuality = CLEARTYPE_QUALITY};
     wcsncpy(f.lfFaceName, face, LF_FACESIZE - 1);
     return CreateFontIndirectW(&f);
 }
+static HFONT make_font(int height, int weight, const wchar_t *face) { return make_font_style(height, weight, FALSE, face); }
 /* uxtheme / dwmapi, loaded when present: dark scroll bars and lists, a dark title bar. */
 static HRESULT (WINAPI *p_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 static void dark_theme(HWND h, const wchar_t *name) { if (p_SetWindowTheme) p_SetWindowTheme(h, name, NULL); }
@@ -1399,163 +1459,272 @@ static void rounded(HDC dc, RECT r, COLORREF face, COLORREF border, int width, i
     RoundRect(dc, r.left, r.top, r.right, r.bottom, radius, radius);
     SelectObject(dc, old_pen); SelectObject(dc, old_brush); DeleteObject(pen); DeleteObject(brush);
 }
-/* The banner: a warm stadium glow at the top fading into the background. */
-static COLORREF banner_color(int y) {
-    const int h = sx(BANNER_H), t = y < 0 ? 0 : y > h ? h : y;
-    return RGB(0x24 + (0x0B - 0x24) * t / h, 0x1D + (0x0B - 0x1D) * t / h, 0x12 + (0x0D - 0x12) * t / h);
-}
-/* <game>\sce_sys\icon0.png (or pic1.png) of the user's dump, scaled with WIC and laid over the
- * banner's colours once; nothing when the folder has neither. */
+/* The art: the player's game art across the whole width (ART_H high), from its top edge:
+ * banner.png beside this program if there is one, else <game>\sce_sys\pic1.png of the user's
+ * dump, else flat orange. The bottom darkens a little towards the header. Built once per game
+ * folder (and DPI) with WIC. No art ships with the port. */
 static void banner_load(const wchar_t *game) {
     if (banner_art) { DeleteObject(banner_art); banner_art = NULL; }
-    static const wchar_t *const names[] = {L"sce_sys\\icon0.png", L"sce_sys\\pic1.png"};
+    const int W = sx(CLIENT_W), H = sx(ART_H);
+    unsigned char *out = malloc((size_t)W * H * 4), *pixels = NULL;
+    if (!out) return;
+    for (size_t i = 0; i < (size_t)W * H; ++i) { out[4 * i] = 0x00; out[4 * i + 1] = 0x7A; out[4 * i + 2] = 0xFF; out[4 * i + 3] = 255; }
     wchar_t path[PATHW]; int found = 0;
-    for (int i = 0; i < COUNT(names) && game[0] && !found; ++i) { join(path, PATHW, game, names[i]); found = exists(path); }
-    if (!found) return;
+    join(path, PATHW, root, L"banner.png"); found = exists(path);
+    if (!found && game[0]) { join(path, PATHW, game, L"sce_sys\\pic1.png"); found = exists(path); }
     IWICImagingFactory *factory = NULL; IWICBitmapDecoder *decoder = NULL; IWICBitmapFrameDecode *frame = NULL;
     IWICBitmapScaler *scaler = NULL; IWICFormatConverter *converter = NULL;
-    unsigned char *pixels = NULL; UINT w = 0, h = 0, tw = 0, th = 0;
-    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&factory))) return;
-    if (SUCCEEDED(factory->lpVtbl->CreateDecoderFromFilename(factory, path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+    UINT w = 0, h = 0;
+    if (found && SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&factory)) &&
+        SUCCEEDED(factory->lpVtbl->CreateDecoderFromFilename(factory, path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(decoder->lpVtbl->GetFrame(decoder, 0, &frame)) && SUCCEEDED(frame->lpVtbl->GetSize(frame, &w, &h)) && w && h) {
-        th = (UINT)sx(BANNER_H - 24); tw = w * th / h;                         /* icon0: square; pic1: 16:9 */
-        if (tw > (UINT)sx(190)) { tw = (UINT)sx(190); th = h * tw / w; }
-        if (tw && th && SUCCEEDED(factory->lpVtbl->CreateBitmapScaler(factory, &scaler)) &&
-            SUCCEEDED(scaler->lpVtbl->Initialize(scaler, (IWICBitmapSource *)frame, tw, th, WICBitmapInterpolationModeFant)) &&
+        /* Cover: scale so both sides reach the art's box, then take the middle across and the top
+         * down (heads and titles sit high in key art). */
+        const double scale = (double)W / w > (double)H / h ? (double)W / w : (double)H / h;
+        UINT sw = (UINT)(w * scale + 0.999), sh = (UINT)(h * scale + 0.999);
+        if (sw < (UINT)W) sw = (UINT)W;
+        if (sh < (UINT)H) sh = (UINT)H;
+        const WICRect crop = {(INT)(sw - (UINT)W) / 2, 0, W, H};
+        if (SUCCEEDED(factory->lpVtbl->CreateBitmapScaler(factory, &scaler)) &&
+            SUCCEEDED(scaler->lpVtbl->Initialize(scaler, (IWICBitmapSource *)frame, sw, sh, WICBitmapInterpolationModeFant)) &&
             SUCCEEDED(factory->lpVtbl->CreateFormatConverter(factory, &converter)) &&
             SUCCEEDED(converter->lpVtbl->Initialize(converter, (IWICBitmapSource *)scaler, &GUID_WICPixelFormat32bppPBGRA,
                                                     WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom)) &&
-            (pixels = malloc((size_t)tw * th * 4)) &&
-            SUCCEEDED(converter->lpVtbl->CopyPixels(converter, NULL, tw * 4, tw * th * 4, pixels))) {
-            BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = (LONG)tw, .biHeight = -(LONG)th, .biPlanes = 1,
-                                             .biBitCount = 32, .biCompression = BI_RGB}};
-            void *bits = NULL;
-            banner_art = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-            if (banner_art && bits) {
-                const int top = (sx(BANNER_H) - (int)th) / 2;
-                unsigned char *out = bits;
-                for (UINT y = 0; y < th; ++y) {
-                    const COLORREF bg = banner_color(top + (int)y);
-                    for (UINT x = 0; x < tw; ++x) {
-                        const unsigned char *p = pixels + ((size_t)y * tw + x) * 4; unsigned char *o = out + ((size_t)y * tw + x) * 4;
-                        const int a = 255 - p[3]; /* premultiplied over the banner */
-                        o[0] = (unsigned char)(p[0] + GetBValue(bg) * a / 255); o[1] = (unsigned char)(p[1] + GetGValue(bg) * a / 255);
-                        o[2] = (unsigned char)(p[2] + GetRValue(bg) * a / 255); o[3] = 255;
-                    }
-                }
-                banner_art_w = (int)tw; banner_art_h = (int)th;
-            } else if (banner_art) { DeleteObject(banner_art); banner_art = NULL; }
+            (pixels = malloc((size_t)W * H * 4)) &&
+            SUCCEEDED(converter->lpVtbl->CopyPixels(converter, &crop, (UINT)W * 4, (UINT)W * H * 4, pixels))) {
+            for (size_t i = 0; i < (size_t)W * H; ++i) { /* premultiplied over the orange */
+                const unsigned char *p = pixels + 4 * i; unsigned char *o = out + 4 * i; const int a = 255 - p[3];
+                o[0] = (unsigned char)(p[0] + o[0] * a / 255); o[1] = (unsigned char)(p[1] + o[1] * a / 255);
+                o[2] = (unsigned char)(p[2] + o[2] * a / 255);
+            }
         }
     }
-    free(pixels);
+    /* The lowest 60 pixels (at 96 DPI) darken towards the background, 60% at the stripe. */
+    const int fade = sx(60) < H ? sx(60) : H;
+    for (int y = H - fade; y < H; ++y) {
+        const int a = 153 * (y - (H - fade)) / fade; /* 0..153 of 255 */
+        for (int x = 0; x < W; ++x) {
+            unsigned char *o = out + ((size_t)y * W + x) * 4;
+            o[0] = (unsigned char)(o[0] + (0x30 - o[0]) * a / 255); o[1] = (unsigned char)(o[1] + (0x18 - o[1]) * a / 255);
+            o[2] = (unsigned char)(o[2] + (0x0C - o[2]) * a / 255);
+        }
+    }
+    BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = W, .biHeight = -H, .biPlanes = 1,
+                                     .biBitCount = 32, .biCompression = BI_RGB}};
+    void *bits = NULL;
+    banner_art = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (banner_art && bits) { memcpy(bits, out, (size_t)W * H * 4); banner_art_w = W; banner_art_h = H; }
+    else if (banner_art) { DeleteObject(banner_art); banner_art = NULL; }
+    free(out); free(pixels);
     if (converter) converter->lpVtbl->Release(converter);
     if (scaler) scaler->lpVtbl->Release(scaler);
     if (frame) frame->lpVtbl->Release(frame);
     if (decoder) decoder->lpVtbl->Release(decoder);
-    factory->lpVtbl->Release(factory);
+    if (factory) factory->lpVtbl->Release(factory);
 }
+/* Launcher updates (the strip and the Updates row): see update_ui. */
+enum { UPDATE_IDLE, UPDATE_CHECKING, UPDATE_NEWEST, UPDATE_AVAILABLE, UPDATE_CHECK_FAILED, UPDATE_DOWNLOADING, UPDATE_FAILED };
+static int update_state;
+static wchar_t update_tag[64], update_page[512];
 static void paint_window(HDC dc, RECT client) {
     fill(dc, client, C_BACKGROUND);
     SetBkMode(dc, TRANSPARENT);
-    /* The banner. */
-    const int banner_h = sx(BANNER_H);
-    for (int y = 0; y < banner_h; ++y) fill(dc, (RECT){0, y, client.right, y + 1}, banner_color(y));
-    int text_x = sx(24);
+    /* The art (banner_load). */
+    const int art_h = sx(ART_H);
     if (banner_art) {
-        const int top = (banner_h - banner_art_h) / 2;
         HDC art = CreateCompatibleDC(dc); HGDIOBJ old = SelectObject(art, banner_art);
-        BitBlt(dc, sx(16), top, banner_art_w, banner_art_h, art, 0, 0, SRCCOPY);
+        BitBlt(dc, 0, 0, banner_art_w, banner_art_h, art, 0, 0, SRCCOPY);
         SelectObject(art, old); DeleteDC(art);
-        SetDCPenColor(dc, C_GOLD); HGDIOBJ old_pen = SelectObject(dc, GetStockObject(DC_PEN)), old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        Rectangle(dc, sx(16) - 1, top - 1, sx(16) + banner_art_w + 1, top + banner_art_h + 1);
-        SelectObject(dc, old_pen); SelectObject(dc, old_brush);
-        text_x = sx(16) + banner_art_w + sx(22);
-    }
-    RECT t = {text_x, sx(26), client.right - sx(16), sx(66)};
-    SelectObject(dc, font_title); SetTextColor(dc, C_GOLD);
-    DrawTextW(dc, L"NHL 19 \x2014 native PC port", -1, &t, DT_SINGLELINE | DT_LEFT | DT_BOTTOM | DT_NOPREFIX | DT_END_ELLIPSIS);
-    char version[256]; read_version(version, sizeof(version));
-    wchar_t line[160]; _snwprintf(line, 160, L"PS4 CUSA11126 / CUSA11116 \x00B7 SacredFire %hs \x00B7 your own game dump required", version); line[159] = 0;
-    t.top = sx(70); t.bottom = sx(90);
-    SelectObject(dc, ui_font); SetTextColor(dc, C_TEXT_DIM);
-    DrawTextW(dc, line, -1, &t, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    } else fill(dc, (RECT){0, 0, client.right, art_h}, C_GOLD);
 #ifdef UFC3_DIAGNOSTIC_PACKAGE
-    t.top = sx(92); t.bottom = sx(112); SetTextColor(dc, C_RED);
-    DrawTextW(dc, L"Windows diagnostic test: write windows + audit forced, data in diagnostic-data", -1, &t, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    { RECT t = {sx(28), sx(12), client.right - sx(28), sx(32)}; SelectObject(dc, ui_font); SetTextColor(dc, HEX(0xFFFFFF));
+      DrawTextW(dc, L"Windows diagnostic test: write windows + audit forced, data in diagnostic-data", -1, &t, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS); }
 #endif
-    fill(dc, (RECT){0, banner_h - sx(2), client.right, banner_h}, C_GOLD);
-    /* The sections: a panel, a gold bar and the title. */
-    SelectObject(dc, font_section);
-    for (int i = 0; i < COUNT(panels); ++i) {
-        RECT r = {sx(panels[i].x), sx(panels[i].y), sx(panels[i].x + panels[i].w), sx(panels[i].y + panels[i].h)};
-        rounded(dc, r, C_PANEL, C_BORDER, 1, sx(10));
-        fill(dc, (RECT){r.left + sx(12), r.top + sx(10), r.left + sx(15), r.top + sx(26)}, C_GOLD);
-        RECT title = {r.left + sx(22), r.top + sx(8), r.right - sx(12), r.top + sx(28)};
-        SetTextColor(dc, C_GOLD);
-        DrawTextW(dc, panels[i].title, -1, &title, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX);
+    /* The header: NHL 19 and PC PORT on the left; the launcher version with the game line under
+     * it on the right. */
+    RECT t = {sx(28), sx(HEADER_TOP + 12), sx(460), sx(HEADER_TOP + 42)};
+    SelectObject(dc, font_title); SetTextColor(dc, HEX(0xFFFFFF));
+    DrawTextW(dc, L"NHL 19", -1, &t, DT_SINGLELINE | DT_LEFT | DT_BOTTOM | DT_NOPREFIX);
+    RECT measure = t; DrawTextW(dc, L"NHL 19", -1, &measure, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
+    t.left += measure.right - measure.left + sx(12); t.bottom -= sx(4);
+    SelectObject(dc, font_small); SetTextColor(dc, C_TEXT_DIM);
+    DrawTextW(dc, L"PC PORT", -1, &t, DT_SINGLELINE | DT_LEFT | DT_BOTTOM | DT_NOPREFIX);
+    char version[256]; read_version(version, sizeof(version));
+    wchar_t line[128]; _snwprintf(line, 128, L"Launcher %hs", version); line[127] = 0;
+    t = (RECT){sx(380), sx(HEADER_TOP + 12), sx(PAGE_R), sx(HEADER_TOP + 29)};
+    DrawTextW(dc, line, -1, &t, DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    t = (RECT){sx(380), sx(HEADER_TOP + 29), sx(PAGE_R), sx(HEADER_TOP + 46)};
+    DrawTextW(dc, L"NHL 19 \x00B7 CUSA11126 / CUSA11116 \x00B7 update 1.60 \x00B7 your own dump required", -1, &t,
+              DT_SINGLELINE | DT_RIGHT | DT_NOPREFIX | DT_END_ELLIPSIS);
+    /* The update strip: an arrow, the news, then What's new and Update and restart (buttons). */
+    if (body_shift) {
+        RECT s = {sx(28), sx(STRIP_TOP), sx(PAGE_R), sx(STRIP_TOP + STRIP_H)};
+        rounded(dc, s, C_STRIP, C_GOLD_LIGHT, 1, sx(12));
+        HPEN pen = CreatePen(PS_SOLID, sx(2), C_GOLD_LIGHT); HGDIOBJ old = SelectObject(dc, pen);
+        const int ax = sx(46), top = sx(STRIP_TOP + 12);
+        MoveToEx(dc, ax, top, NULL); LineTo(dc, ax, top + sx(11));
+        const POINT head[] = {{ax - sx(5), top + sx(6)}, {ax, top + sx(11)}, {ax + sx(5), top + sx(6)}};
+        Polyline(dc, head, 3);
+        MoveToEx(dc, ax - sx(6), top + sx(16), NULL); LineTo(dc, ax + sx(7), top + sx(16));
+        SelectObject(dc, old); DeleteObject(pen);
+        wchar_t headline[96], detail[192];
+        _snwprintf(headline, 96, L"%ls is out.", update_tag); headline[95] = 0;
+        wcscpy(detail, update_state == UPDATE_DOWNLOADING ? L"Downloading. The launcher restarts when it's ready."
+                       : update_state == UPDATE_FAILED ? L"The update failed and nothing was changed. The Log tab says why."
+                                                       : L"Updating keeps your settings, saves and shader cache.");
+        RECT h = {sx(64), s.top, sx(620), s.bottom};
+        SelectObject(dc, font_strip); SetTextColor(dc, C_GOLD_LIGHT);
+        DrawTextW(dc, headline, -1, &h, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX);
+        RECT m = h; DrawTextW(dc, headline, -1, &m, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
+        h.left += m.right - m.left + sx(6);
+        SelectObject(dc, ui_font); SetTextColor(dc, C_TEXT);
+        DrawTextW(dc, detail, -1, &h, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    /* The page under the tabs: navy with a border, square at the top (the tabs sit on it), and a
+     * small orange arrow under the selected tab. */
+    const RECT page = {sx(PAGE_X), sx(PAGE_TOP + body_shift), sx(PAGE_R), sx(PAGE_BOTTOM + body_shift)};
+    const int corner = sx(8);
+    rounded(dc, page, C_PANEL, C_BORDER, 1, sx(12));
+    fill(dc, (RECT){page.left + 1, page.top + 1, page.right - 1, page.top + corner}, C_PANEL);
+    fill(dc, (RECT){page.left, page.top, page.right, page.top + 1}, C_BORDER);
+    fill(dc, (RECT){page.left, page.top, page.left + 1, page.top + corner}, C_BORDER);
+    fill(dc, (RECT){page.right - 1, page.top, page.right, page.top + corner}, C_BORDER);
+    if (tab_buttons[current_tab]) {
+        RECT tr; GetWindowRect(tab_buttons[current_tab], &tr); MapWindowPoints(NULL, main_window, (POINT *)&tr, 2);
+        const int cx = (tr.left + tr.right) / 2, a = sx(7);
+        const POINT caret[3] = {{cx - a, page.top}, {cx + a, page.top}, {cx, page.top + a}};
+        HBRUSH brush = CreateSolidBrush(C_TAB_ON);
+        HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Polygon(dc, caret, 3);
+        SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(brush);
     }
 }
-/* Owner-drawn: Play (red, gold border), Stop (red outline), the other buttons (dark, gold on
- * hover) and the check boxes (gold when on). */
+/* Owner-drawn buttons: Play (orange, navy ink), Stop (orange outline), Update and restart (gold),
+ * What's new (a link) and the others (navy, an orange edge, gold on hover). */
 static void draw_button(const DRAWITEMSTRUCT *d) {
     const int id = (int)d->CtlID;
     HDC dc = d->hDC; RECT r = d->rcItem;
-    const int enabled = !(d->itemState & ODS_DISABLED), pressed = (d->itemState & ODS_SELECTED) != 0, hot = enabled && hot_id == id;
-    const int on_panel = id != ID_PLAY && id != ID_STOP && id != ID_STEAM;
-    fill(dc, r, on_panel ? C_PANEL : C_BACKGROUND);
+    const int enabled = !(d->itemState & ODS_DISABLED), pressed = (d->itemState & ODS_SELECTED) != 0, hot = enabled && hot_window == d->hwndItem;
+    const int on_strip = id == ID_UPD_APPLY || id == ID_UPD_NOTES, in_footer = id == ID_PLAY || id == ID_STOP || id == ID_STEAM;
+    fill(dc, r, on_strip ? C_STRIP : in_footer ? C_BACKGROUND : C_PANEL);
     wchar_t text[128]; GetWindowTextW(d->hwndItem, text, COUNT(text));
     SetBkMode(dc, TRANSPARENT);
     const int focus = (d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT);
     if (id >= 100 && id < ID_LAST && is_check[id - 100]) {
-        const int on = check_state[id - 100], box = sx(16), top = r.top + (r.bottom - r.top - box) / 2;
-        RECT b = {r.left + 1, top, r.left + 1 + box, top + box};
-        rounded(dc, b, on ? (enabled ? C_GOLD : C_BORDER) : C_INPUT, !enabled ? C_BORDER : hot || on ? C_GOLD_LIGHT : HEX(0x4A4A52), 1, sx(4));
-        if (on) {
-            HPEN pen = CreatePen(PS_SOLID, sx(2), enabled ? C_BACKGROUND : C_TEXT_DIM); HGDIOBJ old = SelectObject(dc, pen);
-            const POINT mark[] = {{b.left + sx(4), b.top + sx(8)}, {b.left + sx(7), b.bottom - sx(4)}, {b.right - sx(4), b.top + sx(4)}};
-            Polyline(dc, mark, 3);
-            SelectObject(dc, old); DeleteObject(pen);
-        }
-        RECT t = r; t.left = b.right + sx(8);
-        SelectObject(dc, ui_font); SetTextColor(dc, !enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TEXT);
-        DrawTextW(dc, text, -1, &t, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
-        if (focus) {
-            RECT f = t; DrawTextW(dc, text, -1, &f, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
-            OffsetRect(&f, 0, (r.bottom - r.top - (f.bottom - f.top)) / 2 - (f.top - r.top)); InflateRect(&f, sx(2), 0); DrawFocusRect(dc, &f);
-        }
+        /* A switch: a track with its knob, at the left of the control column (orange when on). */
+        const int on = check_state[id - 100], tw = sx(46), th = sx(26), top = r.top + (r.bottom - r.top - th) / 2;
+        const RECT track = {r.left, top, r.left + tw, top + th};
+        rounded(dc, track, on ? (enabled ? C_GOLD : C_BORDER) : C_INPUT, on ? (enabled ? C_GOLD : C_BORDER) : hot ? C_GOLD_LIGHT : C_BORDER, 1, th);
+        const int knob = sx(18), kx = on ? track.right - sx(4) - knob : track.left + sx(4), ky = top + (th - knob) / 2;
+        HBRUSH brush = CreateSolidBrush(on ? (enabled ? C_NAVY_INK : C_TEXT_DIM) : enabled ? C_TEXT_OFF : C_BORDER);
+        HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, kx, ky, kx + knob + 1, ky + knob + 1);
+        SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(brush);
+        if (focus) { RECT f = track; InflateRect(&f, sx(3), sx(3)); DrawFocusRect(dc, &f); }
+        return;
+    }
+    if (id == ID_UPD_NOTES) {
+        SelectObject(dc, ui_font); SetTextColor(dc, hot ? C_GOLD_LIGHT : C_TEXT_SOFT);
+        DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        RECT u = r; DrawTextW(dc, text, -1, &u, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+        const int x = r.left + (r.right - r.left - (u.right - u.left)) / 2, y = r.top + (r.bottom - r.top + (u.bottom - u.top)) / 2;
+        fill(dc, (RECT){x, y - sx(1), x + u.right - u.left, y}, hot ? C_GOLD_LIGHT : C_TEXT_SOFT);
+        if (focus) { RECT f = r; InflateRect(&f, -sx(2), -sx(2)); DrawFocusRect(dc, &f); }
         return;
     }
     COLORREF face, border, ink; int width = 1; HFONT font = ui_font;
     if (id == ID_PLAY) {
-        face = !enabled ? HEX(0x3A1416) : pressed ? HEX(0xA00808) : hot ? HEX(0xE81C1C) : C_RED;
-        border = !enabled ? C_BORDER : hot ? C_GOLD_LIGHT : C_GOLD; ink = enabled ? C_TEXT : C_TEXT_DIM; width = sx(2); font = font_action;
+        face = !enabled ? HEX(0x1B2D57) : pressed ? HEX(0xD96400) : hot ? HEX(0xFF8E26) : C_GOLD;
+        border = !enabled ? C_BORDER : face; ink = enabled ? C_NAVY_INK : C_TEXT_DIM; font = font_action;
     } else if (id == ID_STOP) {
-        face = !enabled ? C_BACKGROUND : pressed ? HEX(0x3A0A0A) : hot ? HEX(0x260C0C) : C_BACKGROUND;
-        border = enabled ? C_RED : C_BORDER; ink = enabled ? HEX(0xFF4040) : C_TEXT_OFF; width = sx(2); font = font_action;
+        face = !enabled ? C_BACKGROUND : pressed ? HEX(0x3A2410) : hot ? HEX(0x2A1F1A) : C_BACKGROUND;
+        border = enabled ? C_GOLD : C_BORDER; ink = enabled ? C_GOLD_LIGHT : C_TEXT_OFF; width = sx(2); font = font_action;
+    } else if (id == ID_UPD_APPLY) {
+        face = !enabled ? C_BORDER : pressed ? HEX(0xE09A10) : hot ? HEX(0xFFC24A) : C_GOLD_LIGHT;
+        border = face; ink = enabled ? C_NAVY_INK : C_TEXT_DIM; font = font_seg;
     } else {
-        face = !enabled ? C_PANEL : pressed ? HEX(0x101014) : hot ? HEX(0x26262E) : C_INPUT;
-        border = !enabled ? C_BORDER : hot ? C_GOLD_LIGHT : HEX(0x3A3A42); ink = !enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TEXT;
+        face = !enabled ? C_PANEL : pressed ? C_INPUT : hot ? C_BUTTON_HOT : C_BUTTON;
+        border = !enabled ? C_BORDER : hot ? C_GOLD_LIGHT : C_GOLD; ink = !enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TEXT;
+        font = font_seg;
     }
     rounded(dc, r, face, border, width, sx(8));
     SelectObject(dc, font); SetTextColor(dc, ink);
     DrawTextW(dc, text, -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
     if (focus) { RECT f = r; InflateRect(&f, -sx(4), -sx(4)); DrawFocusRect(dc, &f); }
 }
+/* A tab: a box with rounded top corners standing on the page; the selected one orange with navy
+ * text (the page paints a small arrow under it). */
+static void draw_tab(const DRAWITEMSTRUCT *d, int tab) {
+    HDC dc = d->hDC; RECT r = d->rcItem;
+    const int on = tab == current_tab, hot = hot_window == d->hwndItem;
+    fill(dc, r, C_BACKGROUND);
+    rounded(dc, (RECT){r.left, r.top, r.right, r.bottom + sx(8)}, on ? C_TAB_ON : C_PANEL, on ? C_TAB_ON : hot ? C_GOLD_LIGHT : C_BORDER, 1, sx(8));
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, font_name); SetTextColor(dc, on ? C_NAVY_INK : hot ? C_TEXT : C_TEXT_SOFT);
+    DrawTextW(dc, tab_names[tab], -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) { RECT f = r; InflateRect(&f, -sx(4), -sx(4)); DrawFocusRect(dc, &f); }
+}
+/* ---- horizontal option selectors: < value >, three owner-drawn buttons in one rounded box ----
+ * A selector mirrors a combo box (the choice is its selection; a step sends CBN_SELCHANGE as the
+ * list would) or a check box (two choices: unchecked / checked). The combo box or check box stays,
+ * hidden: settings, set_running and the rest read and enable it as before; hos_refresh follows.
+ * The arrows step through the choices and wrap; a click on the value steps forward. */
+typedef struct { int bound, is_check, count, a_px, b_px; const wchar_t *const *labels; HWND part[3]; } Hos;
+static Hos hoses[16]; static int hos_count;
+static int hos_value(const Hos *h) {
+    const int v = h->is_check ? checked(h->bound) : (int)SendMessageW(control(h->bound), CB_GETCURSEL, 0, 0);
+    return v < 0 ? 0 : v >= h->count ? h->count - 1 : v;
+}
+static void hos_refresh(void) {
+    for (int g = 0; g < hos_count; ++g) {
+        const Hos *h = &hoses[g];
+        const int enabled = IsWindowEnabled(control(h->bound)) != 0;
+        set_text(h->part[1], h->labels[hos_value(h)]); /* what a screen reader says */
+        for (int p = 0; p < 3; ++p) {
+            if ((IsWindowEnabled(h->part[p]) != 0) != enabled) EnableWindow(h->part[p], enabled);
+            InvalidateRect(h->part[p], NULL, FALSE);
+        }
+    }
+}
+static void draw_hos(const DRAWITEMSTRUCT *d, int g, int part) {
+    const Hos *h = &hoses[g];
+    HDC dc = d->hDC; RECT r = d->rcItem;
+    const int enabled = IsWindowEnabled(control(h->bound)) != 0, hot = enabled && part != 1 && hot_window == d->hwndItem;
+    /* The whole selector's box in this button's coordinates; the button shows its own part of it. */
+    const int cap = sx(CAP_W), w = h->b_px - h->a_px, offset = part == 0 ? 0 : part == 1 ? cap : w - cap;
+    const RECT box = {r.left - offset, r.top, r.left - offset + w, r.bottom};
+    fill(dc, r, C_PANEL);
+    SetBkMode(dc, TRANSPARENT);
+    if (part == 1) {
+        rounded(dc, box, C_INPUT, C_BORDER, 1, sx(8));
+        SelectObject(dc, font_seg); SetTextColor(dc, enabled ? C_TEXT : C_TEXT_OFF);
+        DrawTextW(dc, h->labels[hos_value(h)], -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        return;
+    }
+    rounded(dc, box, hot ? C_BUTTON_HOT : C_BUTTON, C_BORDER, 1, sx(8));
+    const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, aw = sx(4), ah = sx(5);
+    const POINT left[3] = {{cx + aw, cy - ah}, {cx + aw, cy + ah}, {cx - aw, cy}};
+    const POINT right[3] = {{cx - aw, cy - ah}, {cx - aw, cy + ah}, {cx + aw, cy}};
+    HBRUSH brush = CreateSolidBrush(!enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TAB_ON);
+    HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Polygon(dc, part == 0 ? left : right, 3);
+    SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(brush);
+    if ((d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT)) { RECT f = r; InflateRect(&f, -sx(3), -sx(3)); DrawFocusRect(dc, &f); }
+}
 /* Hover for the owner-drawn buttons. */
 static LRESULT CALLBACK hover_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data_unused) {
     (void)data_unused;
-    if (message == WM_MOUSEMOVE && hot_id != (int)id) {
-        const int previous = hot_id; hot_id = (int)id;
+    if (message == WM_MOUSEMOVE && hot_window != window) {
+        HWND previous = hot_window; hot_window = window;
         TRACKMOUSEEVENT track = {.cbSize = sizeof(track), .dwFlags = TME_LEAVE, .hwndTrack = window};
         TrackMouseEvent(&track);
-        if (previous >= 100 && previous < ID_LAST && control(previous)) InvalidateRect(control(previous), NULL, FALSE);
+        if (previous) InvalidateRect(previous, NULL, FALSE);
         InvalidateRect(window, NULL, FALSE);
-    } else if (message == WM_MOUSELEAVE && hot_id == (int)id) { hot_id = 0; InvalidateRect(window, NULL, FALSE); }
+    } else if (message == WM_MOUSELEAVE && hot_window == window) { hot_window = NULL; InvalidateRect(window, NULL, FALSE); }
     else if (message == WM_NCDESTROY) RemoveWindowSubclass(window, hover_proc, id);
     return DefSubclassProc(window, message, wparam, lparam);
 }
 /* The window's controls, at 96 DPI. */
-static HWND label(const wchar_t *text, int x, int y, int w) { return make(L"STATIC", text, SS_CENTERIMAGE | SS_NOPREFIX, x, y, w, 24, 0); }
 static HWND note(const wchar_t *text, int x, int y, int w, int h) {
     HWND n = make(L"STATIC", text, SS_NOPREFIX, x, y, w, h, 0);
     SendMessageW(n, WM_SETFONT, (WPARAM)font_small, TRUE);
@@ -1577,6 +1746,80 @@ static HWND edit(const wchar_t *text, int x, int y, int w, int id) {
     HWND e = make(L"EDIT", text, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, x, y, w, 24, id);
     dark_theme(e, L"DarkMode_CFD");
     return e;
+}
+/* A selector at x, y, w wide (96 DPI) for bound (see Hos). */
+static void hos_at(int bound, int is_check, int x, int y, int w, int count, const wchar_t *const *labels) {
+    if (hos_count >= COUNT(hoses)) return;
+    if (!control(bound)) hidden(is_check ? checkbox(L"", 0, 0, 10, bound) : combo(0, 0, 10, bound, 0));
+    Hos *h = &hoses[hos_count];
+    h->bound = bound; h->is_check = is_check; h->count = count; h->labels = labels;
+    h->a_px = sx(x); h->b_px = sx(x + w);
+    const int cap = sx(CAP_W), top = sx(y), height = sx(30);
+    const int lefts[3] = {h->a_px, h->a_px + cap, h->b_px - cap}, rights[3] = {h->a_px + cap, h->b_px - cap, h->b_px};
+    static const wchar_t *const names[3] = {L"Previous", L"", L"Next"};
+    for (int p = 0; p < 3; ++p) {
+        const int id = ID_HOS + hos_count * 4 + p;
+        h->part[p] = make_px(L"BUTTON", names[p], BS_OWNERDRAW | (p != 1 ? WS_TABSTOP : 0), lefts[p], top, rights[p] - lefts[p], height, id);
+        SetWindowSubclass(h->part[p], hover_proc, (UINT_PTR)id, 0);
+    }
+    ++hos_count;
+}
+static void hos_step(int g, int delta) {
+    if (g < 0 || g >= hos_count) return;
+    const Hos *h = &hoses[g];
+    const int v = (hos_value(h) + delta + h->count) % h->count;
+    if (h->is_check) {
+        set_checked(h->bound, v);
+        if (h->bound == ID_NEO) neo_user = v; /* the user's own choice (video_controls) */
+    } else {
+        SendMessageW(control(h->bound), CB_SETCURSEL, (WPARAM)v, 0);
+        SendMessageW(main_window, WM_COMMAND, MAKEWPARAM(h->bound, CBN_SELCHANGE), (LPARAM)control(h->bound));
+    }
+    hos_refresh();
+}
+/* Building a page: column() starts the left or right column, section() adds an orange heading
+ * (18 below the section before it), field() a row with its right-aligned name and returns the top
+ * of its 30 high control, at FIELD_X(), FIELD_W wide. */
+static int col_x, col_y, col_used;
+static HWND field_label;
+static void page_begin(int tab) { building_tab = tab; }
+static void column(int right) { col_x = right ? COL_R : COL_L; col_y = CONTENT_TOP; col_used = 0; }
+static int FIELD_X(void) { return col_x + FIELD_DX; }
+static HWND section(const wchar_t *title) {
+    if (col_used) col_y += 18;
+    HWND h = make(L"STATIC", title, SS_NOPREFIX, col_x + 4, col_y, COL_W - 4, 24, 0);
+    SendMessageW(h, WM_SETFONT, (WPARAM)font_section, TRUE);
+    if (heading_count < COUNT(headings)) headings[heading_count++] = h;
+    col_y += 24 + 8; col_used = 1;
+    return h;
+}
+static int field(const wchar_t *name) {
+    field_label = make(L"STATIC", name, SS_RIGHT | SS_CENTERIMAGE | SS_NOPREFIX, col_x, col_y, LABEL_W, ROW_H, 0);
+    SendMessageW(field_label, WM_SETFONT, (WPARAM)font_label, TRUE);
+    const int y = col_y + (ROW_H - 30) / 2;
+    col_y += ROW_H;
+    return y;
+}
+/* Dim text under the last row's control (lines high), or beside a button in it. */
+static HWND hint(int lines) { HWND h = note(L"", FIELD_X(), col_y - 2, FIELD_W, 16 * lines); col_y += 16 * lines + 2; return h; }
+static HWND side_note(int x, int y, int w) {
+    HWND n = make(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS, x, y, w, 30, 0);
+    SendMessageW(n, WM_SETFONT, (WPARAM)font_small, TRUE);
+    if (note_count < COUNT(notes)) notes[note_count++] = n;
+    return n;
+}
+/* An on/off switch at the start of the control column (a check box drawn as a switch). */
+static void switch_at(int y, int id) { checkbox(L"", FIELD_X(), y, 46, id); SetWindowPos(control(id), NULL, 0, 0, sx(46), sx(30), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); }
+static void tab_select(int tab) {
+    if (tab < 0 || tab >= TAB_COUNT) return;
+    current_tab = tab;
+    for (HWND c = GetWindow(main_window, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+        const int t = tab_of(c);
+        if (t >= 0) ShowWindow(c, t == tab && !GetPropW(c, prop_off) ? SW_SHOWNA : SW_HIDE);
+    }
+    for (int i = 0; i < TAB_COUNT; ++i) InvalidateRect(tab_buttons[i], NULL, FALSE);
+    RECT band = {0, sx(PAGE_TOP + body_shift) - scroll_y - 1, sx(CLIENT_W), sx(PAGE_TOP + body_shift + 10) - scroll_y}; /* the arrow */
+    InvalidateRect(main_window, &band, FALSE);
 }
 static void fill_gamepads(void) {
     HWND combo = control(ID_GAMEPAD);
@@ -1788,46 +2031,112 @@ static void controls_open(void) {
 }
 
 /* The window into the settings; patch switches go to bbport.ini when they changed. */
-static HWND online_note, join_label, host_label;
-static const wchar_t host_note[] =
-    L"Host: share this PC's address with your friend (Copy IP). Outside your LAN both PCs need a VPN: "
-    L"choose this PC's VPN IP. The server starts with Play and stops with the game.";
-static const wchar_t overtime_note[] =
-    L"Overtime online: Online Versus with Overtime players (shadPS4 and this port). Sign in with your "
-    L"ShadNet account, as in shadPS4; the password is kept encrypted on this PC. Discord: opponents, help.";
+static HWND join_label, host_label, tools_heading, tools_label, gamepads_note, update_note;
 static void online_controls(void) {
-    /* NHL 19 online (docs/nhl19-online.md): Offline, Join a host's server, Host one here, or Overtime online. */
+    /* NHL 19 online (docs/nhl19-online.md): Offline, Join a host's server, Host one here, or Overtime
+     * online. Overtime puts the ShadNet ID and password in the Join / Host address rows and Discord
+     * in place of the host tools. */
     EnableWindow(control(ID_MODE), !running);
-    int mode = clampi((int)SendMessageW(control(ID_MODE), CB_GETCURSEL, 0, 0), COUNT(online_mode_names));
+    const int mode = clampi((int)SendMessageW(control(ID_MODE), CB_GETCURSEL, 0, 0), COUNT(online_mode_names));
     const int overtime = mode == ONLINE_OVERTIME;
     EnableWindow(control(ID_ONLINE), !running && mode == ONLINE_JOIN);
     EnableWindow(control(ID_HOST), !running && mode == ONLINE_HOST);
     EnableWindow(control(ID_HOSTSCAN), !running && mode == ONLINE_HOST);
     EnableWindow(control(ID_COPYHOST), mode == ONLINE_HOST);
-    /* Overtime online: ShadNet ID and password in the Join / Host address rows, Discord in the
-     * Rescan / Copy IP row. */
-    ShowWindow(control(ID_ONLINE), overtime ? SW_HIDE : SW_SHOW);
-    ShowWindow(control(ID_HOST), overtime ? SW_HIDE : SW_SHOW);
-    ShowWindow(control(ID_SHADNET_ID), overtime ? SW_SHOW : SW_HIDE);
-    ShowWindow(control(ID_SHADNET_PASSWORD), overtime ? SW_SHOW : SW_HIDE);
     EnableWindow(control(ID_SHADNET_ID), !running);
     EnableWindow(control(ID_SHADNET_PASSWORD), !running);
-    if (join_label) SetWindowTextW(join_label, overtime ? L"ShadNet ID" : L"Join address");
-    if (host_label) SetWindowTextW(host_label, overtime ? L"Password" : L"Host address");
-    ShowWindow(control(ID_HOSTSCAN), overtime ? SW_HIDE : SW_SHOW);
-    ShowWindow(control(ID_COPYHOST), overtime ? SW_HIDE : SW_SHOW);
-    ShowWindow(control(ID_DISCORD), overtime ? SW_SHOW : SW_HIDE);
-    if (online_note) SetWindowTextW(online_note, overtime ? overtime_note : host_note);
+    show_item(control(ID_ONLINE), !overtime);
+    show_item(control(ID_HOST), !overtime);
+    show_item(control(ID_SHADNET_ID), overtime);
+    show_item(control(ID_SHADNET_PASSWORD), overtime);
+    show_item(control(ID_HOSTSCAN), !overtime);
+    show_item(control(ID_COPYHOST), !overtime);
+    show_item(control(ID_DISCORD), overtime);
+    set_text(join_label, overtime ? L"ShadNet ID" : L"Join address");
+    set_text(host_label, overtime ? L"Password" : L"Host address");
+    set_text(tools_heading, overtime ? L"Find opponents" : L"Host tools");
+    set_text(tools_label, overtime ? L"Overtime" : L"Addresses");
+    hos_refresh();
 }
-/* 2K / 4K run in PS4 Pro mode: the box shows it on and locked; the user's own choice (neo_user)
- * comes back with 720p / 1080p and is what sacredfire.ini keeps. */
-static int neo_user;
 static void video_controls(void) {
     const int r = clampi((int)SendMessageW(control(ID_RESOLUTION), CB_GETCURSEL, 0, 0), COUNT(resolution_names));
     const int forced = resolution_experiment[r] != NULL;
     set_checked(ID_NEO, forced || neo_user);
     EnableWindow(control(ID_NEO), !running && !forced);
     set_checked(ID_SKIPMOVIES, 0); EnableWindow(control(ID_SKIPMOVIES), FALSE); /* NHL 19: UFC 3's clip */
+    hos_refresh();
+}
+static void gamepads_note_update(void) {
+    wchar_t text[96];
+    if (!gamepad_count) wcscpy(text, L"None found");
+    else _snwprintf(text, 96, L"%d found", gamepad_count);
+    text[95] = 0;
+    set_text(gamepads_note, text);
+}
+/* ---- the Game folder's check: the dump's sce_sys\param.sfo (TITLE_ID, APP_VER / VERSION) ---- */
+static uint32_t le32(const unsigned char *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+/* 1: the key's text in out; 0: no such key; -1: no param.sfo there. */
+static int sfo_read(const wchar_t *folder, const char *key, char *out, size_t n) {
+    static unsigned char buf[65536];
+    wchar_t path[PATHW]; join(path, PATHW, folder, L"sce_sys\\param.sfo");
+    out[0] = 0;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return -1;
+    const size_t len = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    if (len < 20 || memcmp(buf, "\0PSF", 4)) return 0;
+    const uint32_t keys = le32(buf + 8), values = le32(buf + 12), count = le32(buf + 16);
+    const size_t key_len = strlen(key);
+    for (uint32_t i = 0; i < count && 20 + 16 * (size_t)(i + 1) <= len; ++i) {
+        const unsigned char *e = buf + 20 + 16 * i;
+        const size_t k = keys + (size_t)(e[0] | e[1] << 8), d = values + le32(e + 12), size = le32(e + 4);
+        if (k + key_len + 1 > len || memcmp(buf + k, key, key_len + 1)) continue;
+        if ((e[2] | e[3] << 8) != 0x0204 || d + size > len) return 0;
+        size_t c = 0;
+        while (c < size && c + 1 < n && buf[d + c]) { out[c] = (char)buf[d + c]; ++c; }
+        out[c] = 0;
+        return 1;
+    }
+    return 0;
+}
+/* The higher of APP_VER and VERSION ("01.60"); the EU 1.60 backport keeps APP_VER 01.00. */
+static int sfo_version(const wchar_t *folder, char *out, size_t n) {
+    char app[16], version[16];
+    const int found = sfo_read(folder, "APP_VER", app, sizeof(app));
+    if (found < 0) { out[0] = 0; return 0; }
+    sfo_read(folder, "VERSION", version, sizeof(version));
+    snprintf(out, n, "%s", strcmp(version, app) > 0 ? version : app);
+    return out[0] != 0;
+}
+static const char *short_version(const char *v) { return v[0] == '0' && v[1] ? v + 1 : v; }
+static void game_status_update(void) {
+    wchar_t folder[PATHW], update[PATHW], text[320];
+    GetWindowTextW(control(ID_GAME), folder, PATHW); trimw(folder);
+    GetWindowTextW(control(ID_UPDATE), update, PATHW); trimw(update);
+    char title[32], version[16], update_version[16];
+    int kind = 0;
+    if (!folder[0]) wcscpy(text, L"Your NHL 19 dump: CUSA11126 or CUSA11116.");
+    else if (sfo_read(folder, "TITLE_ID", title, sizeof(title)) < 0) {
+        kind = 2; wcscpy(text, L"\x25B2 No sce_sys\\param.sfo in this folder. Choose the dump's top folder.");
+    } else if (strcmp(title, "CUSA11126") && strcmp(title, "CUSA11116")) {
+        kind = 2; _snwprintf(text, COUNT(text), L"\x25B2 %hs isn't NHL 19. This port runs CUSA11126 or CUSA11116.", title[0] ? title : "This dump");
+    } else {
+        const wchar_t *region = strcmp(title, "CUSA11126") ? L"Europe" : L"North America";
+        sfo_version(folder, version, sizeof(version));
+        kind = 1;
+        if (strcmp(version, "01.60") >= 0)
+            _snwprintf(text, COUNT(text), L"\x2713 %hs (%ls) \x00B7 %hs", title, region, short_version(version));
+        else if (update[0] && sfo_version(update, update_version, sizeof(update_version)) && strcmp(update_version, "01.60") >= 0)
+            _snwprintf(text, COUNT(text), L"\x2713 %hs (%ls) \x00B7 %hs + update %hs", title, region,
+                       short_version(version[0] ? version : "?"), short_version(update_version));
+        else
+            _snwprintf(text, COUNT(text), L"\x2713 %hs (%ls) \x00B7 %hs. The 1.60 update is looked for at Play.",
+                       title, region, short_version(version[0] ? version : "?"));
+    }
+    text[COUNT(text) - 1] = 0;
+    game_status_kind = kind;
+    set_text(game_status_note, text);
+    InvalidateRect(game_status_note, NULL, TRUE);
 }
 static void fill_host_addresses(void) {
     wchar_t current[256]; GetWindowTextW(control(ID_HOST), current, COUNT(current));
@@ -1888,6 +2197,7 @@ static void read_controls(void) {
     if (sel > 0 && sel <= gamepad_count) wcsncpy(settings.gamepad, gamepads[sel - 1].guid, 127); else settings.gamepad[0] = 0;
     settings.fullscreen = checked(ID_FULLSCREEN); settings.neo = neo_user; settings.skip_movies = checked(ID_SKIPMOVIES); settings.clear_cache = checked(ID_CLEAR);
     settings.validation = checked(ID_VALIDATION); settings.frame_stats = checked(ID_STATS); settings.menu_trace = checked(ID_TRACE);
+    settings.update_never = checked(ID_UPD_AUTO);
     settings.resolution = clampi((int)SendMessageW(control(ID_RESOLUTION), CB_GETCURSEL, 0, 0), COUNT(resolution_names));
     settings.fps_mode = clampi((int)SendMessageW(control(ID_FPS), CB_GETCURSEL, 0, 0), COUNT(fps_names));
     settings.present_mode = clampi((int)SendMessageW(control(ID_PRESENT), CB_GETCURSEL, 0, 0), COUNT(present_names));
@@ -1957,21 +2267,144 @@ static DWORD WINAPI play_thread(LPVOID p) {
     PostMessageW(main_window, WM_APP_DONE, code, 0);
     return 0;
 }
+static void update_ui(void);
 static void set_running(int on) {
     running = on;
-    EnableWindow(control(ID_PLAY), !on); EnableWindow(control(ID_STOP), on);
+    EnableWindow(control(ID_PLAY), !on && update_state != UPDATE_DOWNLOADING); EnableWindow(control(ID_STOP), on);
     for (int id = ID_GAME; id <= ID_LOGDIR_BROWSE; ++id) EnableWindow(control(id), !on);
     EnableWindow(control(ID_STEAM), !on);
     online_controls();
     video_controls();
+    update_ui();
+    hos_refresh();
 }
+
+/* ---- launcher updates: scripts\self_update.py with the bundled Python (GitHub releases) ----
+ * At start (unless Advanced > Updates says Never, BB_NO_UPDATE_CHECK is set, or this is not a
+ * release build) and from Check for updates: `check` in a thread. A newer release shows the update
+ * strip; Update and restart runs `apply`, which downloads and verifies the release zip and leaves a
+ * batch file that copies it over this folder once the launcher has closed, then starts it again.
+ * The settings, saves and shader cache (data, usually %LOCALAPPDATA%) are not part of it. */
+#define WM_APP_UPDATE (WM_APP + 3) /* lParam: a heap UpdateResult */
+#define RELEASES_URL L"https://github.com/thegh0sts/NHL-19-PS4-PORT-WINDOWS/releases/latest"
+typedef struct { int apply; DWORD code; char text[4096]; } UpdateResult;
+static int update_busy;
+static DWORD WINAPI update_thread(LPVOID p) {
+    UpdateResult *r = calloc(1, sizeof(*r));
+    if (!r) return 0;
+    r->apply = (int)(INT_PTR)p;
+    wchar_t *line = malloc(32768 * sizeof(wchar_t)), path[PATHW], exe[PATHW], argument[256];
+    if (!line) { free(r); return 0; }
+    line[0] = 0;
+    append_argument(line, 32768, python); append_argument(line, 32768, L"-E"); append_argument(line, 32768, L"-s");
+    join(path, PATHW, root, L"scripts\\self_update.py"); append_argument(line, 32768, path);
+    if (r->apply) {
+        GetModuleFileNameW(NULL, exe, PATHW);
+        _snwprintf(argument, COUNT(argument), L"%lu", GetCurrentProcessId()); argument[COUNT(argument) - 1] = 0;
+        append_argument(line, 32768, L"apply"); append_argument(line, 32768, root);
+        append_argument(line, 32768, argument); append_argument(line, 32768, exe);
+        r->code = run(line, NULL, 0, 2, 600000); /* its progress goes to the log */
+    } else {
+        char version[256]; read_version(version, sizeof(version));
+        _snwprintf(argument, COUNT(argument), L"%hs", version); argument[COUNT(argument) - 1] = 0;
+        append_argument(line, 32768, L"check"); append_argument(line, 32768, argument);
+        r->code = run(line, r->text, sizeof(r->text), 2, 60000);
+    }
+    free(line);
+    if (!PostMessageW(main_window, WM_APP_UPDATE, 0, (LPARAM)r)) free(r);
+    return 0;
+}
+static void update_start(int apply) {
+    if (update_busy) return;
+    update_busy = 1;
+    update_state = apply ? UPDATE_DOWNLOADING : UPDATE_CHECKING;
+    HANDLE t = CreateThread(NULL, 0, update_thread, (LPVOID)(INT_PTR)apply, 0, NULL);
+    if (t) CloseHandle(t); else { update_busy = 0; update_state = apply ? UPDATE_FAILED : UPDATE_CHECK_FAILED; }
+    update_ui();
+}
+static int release_build(const char *version) {
+    return version[0] == 'v' && iswdigit((wint_t)version[1]) && !strstr(version, "dirty") && !strstr(version, "-g");
+}
+/* Shows or hides the update strip: everything below the header moves down or back up. */
+static void fit_window(int log_it);
+static void strip_show(int on) {
+    const int shift = on ? UPDATE_SHIFT : 0;
+    if (shift != body_shift) {
+        const int dy = sx(shift) - sx(body_shift);
+        for (HWND c = GetWindow(main_window, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            const int id = GetDlgCtrlID(c);
+            if (id == ID_UPD_APPLY || id == ID_UPD_NOTES) continue;
+            RECT r; GetWindowRect(c, &r); MapWindowPoints(NULL, main_window, (POINT *)&r, 2);
+            SetWindowPos(c, NULL, r.left, r.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        body_shift = shift;
+        fit_window(0);
+    }
+    show_item(control(ID_UPD_NOTES), on);
+    show_item(control(ID_UPD_APPLY), on);
+    InvalidateRect(main_window, NULL, FALSE);
+}
+static void update_ui(void) {
+    char version[256]; read_version(version, sizeof(version));
+    wchar_t text[256];
+    switch (update_state) {
+    /* Short: it sits beside Check now (the strip and the log say more). */
+    case UPDATE_CHECKING: wcscpy(text, L"Checking..."); break;
+    case UPDATE_NEWEST: _snwprintf(text, COUNT(text), L"%hs, up to date", version); break;
+    case UPDATE_AVAILABLE: _snwprintf(text, COUNT(text), L"%ls is out", update_tag); break;
+    case UPDATE_CHECK_FAILED: wcscpy(text, L"Check failed (see Log)"); break;
+    case UPDATE_DOWNLOADING: wcscpy(text, L"Downloading..."); break;
+    case UPDATE_FAILED: wcscpy(text, L"Update failed (see Log)"); break;
+    default: _snwprintf(text, COUNT(text), L"%hs", version); break;
+    }
+    text[COUNT(text) - 1] = 0;
+    set_text(update_note, text);
+    EnableWindow(control(ID_UPD_CHECK), !update_busy);
+    EnableWindow(control(ID_UPD_APPLY), !update_busy && !running && (update_state == UPDATE_AVAILABLE || update_state == UPDATE_FAILED));
+    EnableWindow(control(ID_PLAY), !running && update_state != UPDATE_DOWNLOADING);
+    if (body_shift) { RECT s = {0, sx(STRIP_TOP) - scroll_y, sx(CLIENT_W), sx(STRIP_TOP + STRIP_H) - scroll_y}; InvalidateRect(main_window, &s, FALSE); }
+}
+static void update_result(UpdateResult *r) {
+    update_busy = 0;
+    if (!r->apply) {
+        char latest[64] = "", page[512] = "", error[512] = ""; int newer = 0;
+        for (char *line = strtok(r->text, "\r\n"); line; line = strtok(NULL, "\r\n")) {
+            if (!strncmp(line, "latest=", 7)) snprintf(latest, sizeof(latest), "%s", line + 7);
+            else if (!strncmp(line, "newer=", 6)) newer = line[6] == '1';
+            else if (!strncmp(line, "page=", 5)) snprintf(page, sizeof(page), "%s", line + 5);
+            else if (!strncmp(line, "error=", 6)) snprintf(error, sizeof(error), "%s", line + 6);
+        }
+        if (r->code || error[0] || !latest[0]) {
+            update_state = UPDATE_CHECK_FAILED;
+            logf("Updates: GitHub couldn't be reached (%s)\n", error[0] ? error : "no answer");
+        } else if (newer) {
+            update_state = UPDATE_AVAILABLE;
+            _snwprintf(update_tag, COUNT(update_tag), L"%hs", latest); update_tag[COUNT(update_tag) - 1] = 0;
+            MultiByteToWideChar(CP_UTF8, 0, page, -1, update_page, COUNT(update_page));
+            logf("Updates: %s is out (%s)\n", latest, page);
+            strip_show(1);
+        } else {
+            update_state = UPDATE_NEWEST;
+            logf("Updates: %s is the newest release\n", latest);
+        }
+    } else if (r->code == 0) {
+        logw(L"Updates: closing so %ls can be put in place\n", update_tag);
+        if (log_file) fflush(log_file);
+        DestroyWindow(main_window); /* the batch file waits for this process, then starts the new launcher */
+        return;
+    } else {
+        update_state = UPDATE_FAILED;
+        logw(L"Updates: the update to %ls failed (exit %lu); nothing was changed\n", update_tag, r->code);
+    }
+    update_ui();
+}
+
 /* Small screens (a 768p laptop, 125 % and up on 1080p): when the window does not fit the work
- * area of its monitor, gui() clamps it there and the layout scrolls vertically. scroll_page is
- * the visible client height then, 0 when the window fits (and nothing here runs). */
-static int scroll_y, scroll_page, wheel_rest;
+ * area of its monitor, fit_window clamps it there and the layout scrolls vertically. scroll_page
+ * is the visible client height then, 0 when the window fits (and nothing here runs). */
 static void scroll_to(HWND window, int y) {
     if (!scroll_page) return;
-    const int max = sx(CLIENT_H) - scroll_page;
+    const int max = sx(layout_h()) - scroll_page;
     if (y > max) y = max;
     if (y < 0) y = 0;
     if (y == scroll_y) return;
@@ -1979,8 +2412,8 @@ static void scroll_to(HWND window, int y) {
     scroll_y = y;
     SCROLLINFO info = {.cbSize = sizeof info, .fMask = SIF_POS, .nPos = y};
     SetScrollInfo(window, SB_VERT, &info, TRUE);
-    /* The panels and the banner are painted at the scroll offset; everything is repainted so no
-     * partly scrolled child or panel edge is left behind. */
+    /* The page and the art are painted at the scroll offset; everything is repainted so no partly
+     * scrolled child or page edge is left behind. */
     RedrawWindow(window, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 /* Tab (or a click) into a control outside the visible part scrolls it into view. */
@@ -1995,6 +2428,64 @@ static void scroll_to_focus(void) {
     if (r.top < 0) scroll_to(main_window, scroll_y + r.top - sx(8));
     else if (r.bottom > scroll_page) scroll_to(main_window, scroll_y + r.bottom - scroll_page + sx(8));
 }
+/* The client area is CLIENT_W x layout_h() at 96 DPI: the window is measured and resized by the
+ * difference (the frame metrics of the running system, whatever they are), then kept inside the
+ * work area of its monitor. Taller than it (870 px at 96 DPI is more than a 768p screen): clamped to
+ * its height, with a vertical scroll bar and the window widened by the bar, so the layout itself
+ * stays the same. Again when the update strip makes the layout taller. */
+static void fit_window(int log_it) {
+    const int client_w = sx(CLIENT_W), client_h = sx(layout_h());
+    if (scroll_page) { scroll_to(main_window, 0); scroll_page = 0; }
+    if (GetWindowLongPtrW(main_window, GWL_STYLE) & WS_VSCROLL) {
+        ShowScrollBar(main_window, SB_VERT, FALSE);
+        SetWindowLongPtrW(main_window, GWL_STYLE, GetWindowLongPtrW(main_window, GWL_STYLE) & ~WS_VSCROLL);
+        SetWindowPos(main_window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+    RECT window_rect, client_rect;
+    GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
+    const int dw = (window_rect.right - window_rect.left) - client_rect.right, dh = (window_rect.bottom - window_rect.top) - client_rect.bottom;
+    if (dw >= 0 && dw < 200 && dh >= 0 && dh < 200) SetWindowPos(main_window, NULL, 0, 0, client_w + dw, client_h + dh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
+    if (log_it)
+        logw(L"Window: %ld,%ld %ldx%ld, client %ldx%ld, frame +%d+%d, DPI %u, caption %d\n", window_rect.left, window_rect.top,
+             window_rect.right - window_rect.left, window_rect.bottom - window_rect.top, client_rect.right, client_rect.bottom, dw, dh,
+             GetDpiForWindow(main_window), GetSystemMetrics(SM_CYCAPTION));
+    MONITORINFO monitor = {.cbSize = sizeof monitor};
+    if (!GetMonitorInfoW(MonitorFromWindow(main_window, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const RECT work = monitor.rcWork;
+    const int work_w = work.right - work.left, work_h = work.bottom - work.top;
+    int w = window_rect.right - window_rect.left, h = window_rect.bottom - window_rect.top, flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
+    if (h > work_h) {
+        const int frame_h = h - client_rect.bottom;
+        SetWindowLongPtrW(main_window, GWL_STYLE, GetWindowLongPtrW(main_window, GWL_STYLE) | WS_VSCROLL);
+        SCROLLINFO info = {.cbSize = sizeof info, .fMask = SIF_RANGE | SIF_PAGE | SIF_POS, .nMin = 0, .nMax = client_h - 1,
+                           .nPage = (UINT)(work_h - frame_h), .nPos = 0};
+        SetScrollInfo(main_window, SB_VERT, &info, FALSE);
+        SetWindowPos(main_window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
+        const int frame_w = (window_rect.right - window_rect.left) - client_rect.right;
+        w = client_w + (frame_w >= 0 && frame_w < 300 ? frame_w : dw + GetSystemMetrics(SM_CXVSCROLL));
+        h = work_h; flags &= ~SWP_NOSIZE;
+    }
+    const int x = window_rect.left + w > work.right ? work.right - w : window_rect.left;
+    const int y = window_rect.top + h > work.bottom ? work.bottom - h : window_rect.top;
+    SetWindowPos(main_window, NULL, x < work.left || w > work_w ? work.left : x, y < work.top ? work.top : y, w, h, flags);
+    if (!(flags & SWP_NOSIZE)) {
+        GetClientRect(main_window, &client_rect);
+        scroll_page = client_rect.bottom;
+        SCROLLINFO info = {.cbSize = sizeof info, .fMask = SIF_PAGE, .nPage = (UINT)scroll_page};
+        SetScrollInfo(main_window, SB_VERT, &info, TRUE);
+        if (log_it)
+            logw(L"Window: taller than the work area (%dx%d): %dx%d, client %ldx%d of %d, scrolls\n", work_w, work_h, w, h,
+                 client_rect.right, scroll_page, client_h);
+    }
+}
+static void game_folder_changed(void) {
+    wchar_t folder[PATHW]; GetWindowTextW(control(ID_GAME), folder, PATHW); trimw(folder);
+    banner_load(folder);
+    game_status_update();
+    InvalidateRect(main_window, NULL, FALSE);
+}
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_VSCROLL: {
@@ -2006,7 +2497,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         case SB_PAGEUP: scroll_to(window, scroll_y - scroll_page); break;
         case SB_PAGEDOWN: scroll_to(window, scroll_y + scroll_page); break;
         case SB_TOP: scroll_to(window, 0); break;
-        case SB_BOTTOM: scroll_to(window, sx(CLIENT_H)); break;
+        case SB_BOTTOM: scroll_to(window, sx(layout_h())); break;
         case SB_THUMBTRACK: case SB_THUMBPOSITION: scroll_to(window, info.nTrackPos); break;
         }
         return 0;
@@ -2027,21 +2518,23 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             if (code == BN_CLICKED || code == BN_DOUBLECLICKED) { set_checked(id, !checked(id)); if (id == ID_NEO) neo_user = checked(id); }
             return 0;
         }
+        if (id >= ID_TAB && id < ID_TAB + TAB_COUNT) { if (code == BN_CLICKED || code == BN_DOUBLECLICKED) tab_select(id - ID_TAB); return 0; }
+        if (id >= ID_HOS && id < ID_HOS + 4 * COUNT(hoses)) {
+            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) hos_step((id - ID_HOS) / 4, (id - ID_HOS) % 4 == 0 ? -1 : 1);
+            return 0;
+        }
         if (code == BN_DOUBLECLICKED) return 0;
         if (id == ID_RESOLUTION && code == CBN_SELCHANGE) video_controls();
-        else if (id == ID_GAME && code == EN_KILLFOCUS) {
-            wchar_t folder[PATHW]; GetWindowTextW(control(ID_GAME), folder, PATHW); trimw(folder);
-            banner_load(folder); RECT banner = {0, 0, sx(CLIENT_W), sx(BANNER_H)}; InvalidateRect(window, &banner, FALSE);
-        }
+        else if ((id == ID_GAME || id == ID_UPDATE) && code == EN_KILLFOCUS) { if (id == ID_GAME) game_folder_changed(); else game_status_update(); }
         else if (id == ID_MODE && code == CBN_SELCHANGE) online_controls();
         else if (id == ID_HOSTSCAN && !running) fill_host_addresses();
         else if (id == ID_COPYHOST) copy_host_address();
         else if (id == ID_DISCORD) ShellExecuteW(window, L"open", OVERTIME_DISCORD, NULL, NULL, SW_SHOWNORMAL);
         else if (id == ID_UPDATE_BROWSE) { wchar_t folder[PATHW];
-            if (pick_folder(L"The 1.60 update folder (only when it isn't beside the game folder)", folder)) SetWindowTextW(control(ID_UPDATE), folder); }
+            if (pick_folder(L"The 1.60 update folder (only when it isn't beside the game folder)", folder)) { SetWindowTextW(control(ID_UPDATE), folder); game_status_update(); } }
         else if (id == ID_BROWSE) { wchar_t folder[PATHW]; if (pick_folder(L"The game folder (CUSA11126 or CUSA11116; the 1.60 update beside it is merged automatically)", folder)) {
             SetWindowTextW(control(ID_GAME), folder);
-            banner_load(folder); RECT banner = {0, 0, sx(CLIENT_W), sx(BANNER_H)}; InvalidateRect(window, &banner, FALSE);
+            game_folder_changed();
         } }
         else if (id == ID_LOGDIR_BROWSE && !running) {
             wchar_t folder[PATHW];
@@ -2052,12 +2545,19 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
                 open_log_file(L"launcher.log"); /* the log follows the new folder at once */
             }
         }
-        else if (id == ID_RESCAN) { gamepads_refresh(); fill_gamepads(); logw(L"Controllers: %d found\n", gamepad_count); }
+        else if (id == ID_RESCAN) { gamepads_refresh(); fill_gamepads(); gamepads_note_update(); logw(L"Controllers: %d found\n", gamepad_count); }
         else if (id == ID_CONTROLS && !running) controls_open();
-        else if (id == ID_PLAY && !running) {
+        else if (id == ID_UPD_CHECK) update_start(0);
+        else if (id == ID_UPD_NOTES) ShellExecuteW(window, L"open", update_page[0] ? update_page : RELEASES_URL, NULL, NULL, SW_SHOWNORMAL);
+        else if (id == ID_UPD_APPLY && !update_busy) {
+            if (running) MessageBoxW(window, L"Stop the game first: the update replaces the port's files.", L"NHL 19", MB_OK | MB_ICONINFORMATION);
+            else { read_controls(); logw(L"Updates: downloading %ls\n", update_tag); update_start(1); InvalidateRect(window, NULL, FALSE); }
+        }
+        else if (id == ID_PLAY && !running && update_state != UPDATE_DOWNLOADING) {
             read_controls();
             open_log_file(NULL);
             InterlockedExchange(&stop_requested, 0);
+            tab_select(TAB_LOG); /* the run's progress */
             set_running(1);
             HANDLE t = CreateThread(NULL, 0, play_thread, NULL, 0, NULL);
             if (t) CloseHandle(t); else { fail(L"CreateThread failed"); set_running(0); }
@@ -2093,6 +2593,7 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         free(text);
         return 0;
     }
+    case WM_APP_UPDATE: { UpdateResult *r = (UpdateResult *)lparam; update_result(r); free(r); return 0; }
     case WM_ERASEBKGND: return 1; /* WM_PAINT draws everything (double buffered) */
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC screen = BeginPaint(window, &ps);
@@ -2108,11 +2609,18 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         EndPaint(window, &ps);
         return 0;
     }
-    case WM_DRAWITEM: draw_button((const DRAWITEMSTRUCT *)lparam); return TRUE;
+    case WM_DRAWITEM: {
+        const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lparam;
+        const int id = (int)d->CtlID;
+        if (id >= ID_TAB && id < ID_TAB + TAB_COUNT) draw_tab(d, id - ID_TAB);
+        else if (id >= ID_HOS && id < ID_HOS + 4 * COUNT(hoses)) draw_hos(d, (id - ID_HOS) / 4, (id - ID_HOS) % 4);
+        else draw_button(d);
+        return TRUE;
+    }
     case WM_CTLCOLORBTN: return (LRESULT)brush_panel;
     case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: {
         HDC dc = (HDC)wparam; HWND child = (HWND)lparam;
-        if (child == log_edit) { SetTextColor(dc, HEX(0xD4D4DA)); SetBkColor(dc, C_LOG); return (LRESULT)brush_log; }
+        if (child == log_edit) { SetTextColor(dc, HEX(0xC5CFE2)); SetBkColor(dc, C_LOG); return (LRESULT)brush_log; }
         wchar_t cls[16] = L""; GetClassNameW(child, cls, COUNT(cls));
         /* Edits, lists and combo boxes (a disabled or read-only edit asks with WM_CTLCOLORSTATIC). */
         if (message != WM_CTLCOLORSTATIC || !_wcsicmp(cls, L"Edit") || !_wcsicmp(cls, L"ComboBox")) {
@@ -2120,7 +2628,11 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         }
         int is_note = 0;
         for (int i = 0; i < note_count; ++i) is_note |= notes[i] == child;
-        SetTextColor(dc, is_note ? C_TEXT_DIM : C_TEXT); SetBkColor(dc, C_PANEL); return (LRESULT)brush_panel;
+        COLORREF ink = is_note ? C_TEXT_DIM : C_TEXT;
+        if (child == game_status_note) ink = game_status_kind == 1 ? C_GREEN : game_status_kind == 2 ? C_GOLD_LIGHT : C_TEXT_DIM;
+        else if (child == menu_hint) ink = C_TEXT_SOFT;
+        else for (int i = 0; i < heading_count; ++i) if (headings[i] == child) ink = C_TAB_ON;
+        SetTextColor(dc, ink); SetBkColor(dc, C_PANEL); return (LRESULT)brush_panel;
     }
     case WM_APP_DONE:
         set_running(0);
@@ -2148,8 +2660,15 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     { const UINT dpi = GetDpiForSystem(); scale = (dpi >= 96 && dpi <= 480) ? dpi / 96.0f : 1.0f; }
     ui_font = make_font(13, FW_NORMAL, L"Segoe UI");
     if (!ui_font) ui_font = GetStockObject(DEFAULT_GUI_FONT);
-    font_section = make_font(13, FW_BOLD, L"Segoe UI"); font_title = make_font(28, FW_BOLD, L"Segoe UI");
-    font_small = make_font(12, FW_NORMAL, L"Segoe UI"); font_action = make_font(16, FW_BOLD, L"Segoe UI");
+    /* Bahnschrift (Windows 10 and later; Segoe UI where it is missing) for the title, names and choices. */
+    font_title = make_font_style(30, FW_BOLD, TRUE, L"Bahnschrift");
+    font_action = make_font(19, FW_BOLD, L"Bahnschrift");
+    font_name = make_font(14, FW_SEMIBOLD, L"Bahnschrift");   /* tabs */
+    font_label = make_font(13, FW_SEMIBOLD, L"Bahnschrift");  /* the names of the rows */
+    font_section = make_font(16, FW_BOLD, L"Bahnschrift");    /* section headings */
+    font_seg = make_font(13, FW_SEMIBOLD, L"Bahnschrift");
+    font_strip = make_font(13, FW_BOLD, L"Segoe UI");
+    font_small = make_font(12, FW_NORMAL, L"Segoe UI");
     font_log = make_font(12, FW_NORMAL, L"Consolas");
     brush_background = CreateSolidBrush(C_BACKGROUND); brush_panel = CreateSolidBrush(C_PANEL);
     brush_input = CreateSolidBrush(C_INPUT); brush_log = CreateSolidBrush(C_LOG);
@@ -2157,9 +2676,6 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
                     .hbrBackground = brush_background, .lpszClassName = L"NHL19NativeLauncher", .hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1))};
     RegisterClassW(&wc);
     const DWORD style = (WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX) | WS_CLIPCHILDREN;
-    /* The client area is CLIENT_W x CLIENT_H at 96 DPI: the window is created, measured, and
-     * resized by the difference (the frame metrics of the running system, whatever they are). */
-    const int client_w = sx(CLIENT_W), client_h = sx(CLIENT_H);
 #if defined(UFC3_WRITE_WINDOWS_TEST)
     const wchar_t *window_title = L"NHL 19 - native PC port (UFC-48 write windows test)";
 #elif defined(UFC3_DIAGNOSTIC_PACKAGE)
@@ -2167,122 +2683,133 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
 #else
     const wchar_t *window_title = L"NHL 19 - native PC port";
 #endif
-    main_window = CreateWindowExW(0, wc.lpszClassName, window_title, style, CW_USEDEFAULT, CW_USEDEFAULT, client_w + 16, client_h + 64,
+    main_window = CreateWindowExW(0, wc.lpszClassName, window_title, style, CW_USEDEFAULT, CW_USEDEFAULT, sx(CLIENT_W) + 16, sx(CLIENT_H) + 64,
                                   NULL, NULL, instance, NULL);
     if (!main_window) return 1;
     theme_load(main_window);
     banner_load(settings.game);
     open_log_file(L"launcher.log");
+    fit_window(1);
+    int y;
+    /* The tabs (a row of equal boxes on the page) and the footer, on every page. */
+    building_tab = -1;
     {
-        RECT window_rect, client_rect;
-        GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
-        const int dw = (window_rect.right - window_rect.left) - client_rect.right, dh = (window_rect.bottom - window_rect.top) - client_rect.bottom;
-        if (dw >= 0 && dw < 200 && dh >= 0 && dh < 200) SetWindowPos(main_window, NULL, 0, 0, client_w + dw, client_h + dh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
-        logw(L"Window: %ld,%ld %ldx%ld, client %ldx%ld, frame +%d+%d, DPI %u, caption %d\n", window_rect.left, window_rect.top,
-             window_rect.right - window_rect.left, window_rect.bottom - window_rect.top, client_rect.right, client_rect.bottom, dw, dh,
-             GetDpiForWindow(main_window), GetSystemMetrics(SM_CYCAPTION));
-        /* Kept inside the work area of its monitor. Taller than it (884 px at 96 DPI is more than a
-         * 768p screen, 1105 px at 125 %): clamped to its height, with a vertical scroll bar and the
-         * window widened by the bar, so the layout itself stays the same. */
-        MONITORINFO monitor = {.cbSize = sizeof monitor};
-        if (GetMonitorInfoW(MonitorFromWindow(main_window, MONITOR_DEFAULTTONEAREST), &monitor)) {
-            const RECT work = monitor.rcWork;
-            const int work_w = work.right - work.left, work_h = work.bottom - work.top;
-            int w = window_rect.right - window_rect.left, h = window_rect.bottom - window_rect.top, flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE;
-            if (h > work_h) {
-                const int frame_h = h - client_rect.bottom;
-                SetWindowLongPtrW(main_window, GWL_STYLE, GetWindowLongPtrW(main_window, GWL_STYLE) | WS_VSCROLL);
-                SCROLLINFO info = {.cbSize = sizeof info, .fMask = SIF_RANGE | SIF_PAGE | SIF_POS, .nMin = 0, .nMax = client_h - 1,
-                                   .nPage = (UINT)(work_h - frame_h), .nPos = 0};
-                SetScrollInfo(main_window, SB_VERT, &info, FALSE);
-                SetWindowPos(main_window, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-                GetWindowRect(main_window, &window_rect); GetClientRect(main_window, &client_rect);
-                const int frame_w = (window_rect.right - window_rect.left) - client_rect.right;
-                w = client_w + (frame_w >= 0 && frame_w < 300 ? frame_w : dw + GetSystemMetrics(SM_CXVSCROLL));
-                h = work_h; flags &= ~SWP_NOSIZE;
-            }
-            const int x = window_rect.left + w > work.right ? work.right - w : window_rect.left;
-            const int y = window_rect.top + h > work.bottom ? work.bottom - h : window_rect.top;
-            SetWindowPos(main_window, NULL, x < work.left || w > work_w ? work.left : x, y < work.top ? work.top : y, w, h, flags);
-            if (!(flags & SWP_NOSIZE)) {
-                GetClientRect(main_window, &client_rect);
-                scroll_page = client_rect.bottom;
-                SCROLLINFO info = {.cbSize = sizeof info, .fMask = SIF_PAGE, .nPage = (UINT)scroll_page};
-                SetScrollInfo(main_window, SB_VERT, &info, TRUE);
-                logw(L"Window: taller than the work area (%dx%d): %dx%d, client %ldx%d of %d, scrolls\n", work_w, work_h, w, h,
-                     client_rect.right, scroll_page, client_h);
-            }
+        const int left = sx(PAGE_X), span = sx(PAGE_R - PAGE_X), gap = sx(4);
+        for (int i = 0; i < TAB_COUNT; ++i) {
+            const int a = left + (span + gap) * i / TAB_COUNT, b = left + (span + gap) * (i + 1) / TAB_COUNT - gap;
+            tab_buttons[i] = make_px(L"BUTTON", tab_names[i], BS_OWNERDRAW | WS_TABSTOP, a, sx(TABS_TOP), b - a, sx(PAGE_TOP) - sx(TABS_TOP), ID_TAB + i);
+            SetWindowSubclass(tab_buttons[i], hover_proc, (UINT_PTR)(ID_TAB + i), 0);
         }
     }
-    /* GAME (left column; content x 28..430) */
-    int y = 134 + 34;
-    label(L"Game folder", 28, y, 118);
-    edit(settings.game, 150, y, 184, ID_GAME);
-    button(L"Browse...", 342, y, 88, 24, ID_BROWSE); y += 30;
-    /* The 1.60 update, when it was dumped somewhere else (beside the game folder it is found). */
-    label(L"Update folder", 28, y, 118);
-    edit(settings.update, 150, y, 184, ID_UPDATE);
-    SendMessageW(control(ID_UPDATE), EM_SETCUEBANNER, TRUE, (LPARAM)L"Found beside the game folder");
-    button(L"Browse...", 342, y, 88, 24, ID_UPDATE_BROWSE); y += 32;
-    label(L"Player name", 28, y, 118);
-    edit(settings.player[0] ? settings.player : L"Player 1", 150, y, 280, ID_PLAYER);
-    SendMessageW(control(ID_PLAYER), EM_SETLIMITTEXT, 16, 0); y += 30;
-    label(L"Language", 28, y, 118); combo(150, y, 280, ID_LANGUAGE, 0); y += 30;
-    label(L"Controller", 28, y, 118); combo(150, y, 280, ID_GAMEPAD, 0); y += 30;
-    note(L"In-game menu: L3+R3 or Insert", 28, y + 4, 190, 18);
-    button(L"Rescan", 226, y, 90, 24, ID_RESCAN);
-    button(L"Controls...", 322, y, 108, 24, ID_CONTROLS);
-    /* ONLINE */
-    y = 360 + 34;
-    label(L"Online play", 28, y, 118); combo(150, y, 280, ID_MODE, 0); y += 30;
-    join_label = label(L"Join address", 28, y, 118); edit(settings.join_address, 150, y, 280, ID_ONLINE);
-    edit(settings.shadnet_id, 150, y, 280, ID_SHADNET_ID); /* Overtime online: in Join address's place */
-    SendMessageW(control(ID_SHADNET_ID), EM_SETLIMITTEXT, 16, 0); y += 30;
-    host_label = label(L"Host address", 28, y, 118); combo(150, y, 280, ID_HOST, 1);
-    dark_theme(make(L"EDIT", settings.shadnet_password, WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, 150, y, 280, 24,
+    button(L"Play", 28, FOOTER_TOP + 14, 170, 46, ID_PLAY);
+    button(L"Stop", 208, FOOTER_TOP + 14, 110, 46, ID_STOP);
+    button(L"Add to Steam", PAGE_R - 130, FOOTER_TOP + 14, 130, 46, ID_STEAM);
+    /* The update strip's buttons: shown with it (strip_show). */
+    show_item(button(L"What's new", 630, STRIP_TOP + 7, 85, 28, ID_UPD_NOTES), 0);
+    show_item(button(L"Update and restart", PAGE_R - 9 - 140, STRIP_TOP + 7, 140, 28, ID_UPD_APPLY), 0);
+    /* Values the window keeps without showing them. */
+    hidden(checkbox(L"", 0, 0, 10, ID_SKIPMOVIES)); /* NHL 19: UFC 3's intro clip (off) */
+    static const wchar_t *const resolution_labels[] = {L"720p", L"1080p"};
+    static const wchar_t *const display_labels[] = {L"Same as the game", L"1080p", L"1440p", L"4K"};
+    static const wchar_t *const upscaler_labels[] = {L"Bilinear", L"FSR 1.0"};
+    static const wchar_t *const sharpness_labels[] = {L"Off", L"Low", L"Medium", L"High"};
+    static const wchar_t *const present_labels[] = {L"Mailbox", L"V-sync", L"Immediate"};
+    static const wchar_t *const fps_labels[] = {L"60 FPS", L"90 FPS", L"120 FPS", L"144 FPS", L"240 FPS", L"Unlimited"};
+    static const wchar_t *const mode_labels[] = {L"Offline", L"Join", L"Host", L"Overtime"};
+    static const wchar_t *const auto_labels[] = {L"At start", L"Never"};
+    static const wchar_t *const cache_labels[] = {L"Keep", L"Clear at start"};
+    /* GAME */
+    page_begin(TAB_GAME);
+    column(0); section(L"Game files");
+    y = field(L"Game folder");
+    edit(settings.game, FIELD_X(), y + 3, FIELD_W - 78, ID_GAME);
+    button(L"Browse", FIELD_X() + FIELD_W - 72, y, 72, 30, ID_BROWSE);
+    game_status_note = hint(2);
+    y = field(L"Update folder");
+    edit(settings.update, FIELD_X(), y + 3, FIELD_W - 78, ID_UPDATE);
+    SendMessageW(control(ID_UPDATE), EM_SETCUEBANNER, TRUE, (LPARAM)L"Found beside it");
+    button(L"Browse", FIELD_X() + FIELD_W - 72, y, 72, 30, ID_UPDATE_BROWSE);
+    column(1); section(L"Player");
+    y = field(L"Player name");
+    edit(settings.player[0] ? settings.player : L"Player 1", FIELD_X(), y + 3, FIELD_W, ID_PLAYER);
+    SendMessageW(control(ID_PLAYER), EM_SETLIMITTEXT, 16, 0);
+    y = field(L"Language"); hos_at(ID_LANGUAGE, 0, FIELD_X(), y, FIELD_W, COUNT(language_names), language_names);
+    /* DISPLAY */
+    page_begin(TAB_DISPLAY);
+    column(0); section(L"Picture");
+    y = field(L"Game resolution"); hos_at(ID_RESOLUTION, 0, FIELD_X(), y, FIELD_W, 2, resolution_labels);
+    y = field(L"Display resolution"); hos_at(ID_DISPLAY, 0, FIELD_X(), y, FIELD_W, 4, display_labels);
+    y = field(L"Upscaling"); hos_at(ID_UPSCALER, 0, FIELD_X(), y, FIELD_W, 2, upscaler_labels);
+    y = field(L"Sharpening"); hos_at(ID_SHARPNESS, 0, FIELD_X(), y, FIELD_W, 4, sharpness_labels);
+    column(1); section(L"Frame rate");
+    y = field(L"Present mode"); hos_at(ID_PRESENT, 0, FIELD_X(), y, FIELD_W, 3, present_labels);
+    y = field(L"FPS limit"); hos_at(ID_FPS, 0, FIELD_X(), y, FIELD_W, 6, fps_labels);
+    section(L"Options");
+    y = field(L"PS4 Pro mode"); switch_at(y, ID_NEO);
+    y = field(L"Fullscreen"); switch_at(y, ID_FULLSCREEN);
+    y = field(L"FPS counter"); switch_at(y, ID_SHOWFPS);
+    /* ONLINE: Overtime puts the ShadNet ID and password in the Join / Host address rows, and
+     * Discord in place of the host tools (online_controls). */
+    page_begin(TAB_ONLINE);
+    column(0); section(L"Online play");
+    y = field(L"Mode"); hos_at(ID_MODE, 0, FIELD_X(), y, FIELD_W, 4, mode_labels);
+    y = field(L"Join address"); join_label = field_label;
+    edit(settings.join_address, FIELD_X(), y + 3, FIELD_W, ID_ONLINE);
+    edit(settings.shadnet_id, FIELD_X(), y + 3, FIELD_W, ID_SHADNET_ID);
+    SendMessageW(control(ID_SHADNET_ID), EM_SETLIMITTEXT, 16, 0);
+    y = field(L"Host address"); host_label = field_label;
+    combo(FIELD_X(), y + 2, FIELD_W, ID_HOST, 1);
+    SendMessageW(control(ID_HOST), CB_SETDROPPEDWIDTH, (WPARAM)sx(380), 0);
+    dark_theme(make(L"EDIT", settings.shadnet_password, WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, FIELD_X(), y + 3, FIELD_W, 24,
                     ID_SHADNET_PASSWORD), L"DarkMode_CFD");
-    SendMessageW(control(ID_SHADNET_PASSWORD), EM_SETLIMITTEXT, COUNT(settings.shadnet_password) - 1, 0); y += 30;
-    button(L"Rescan", 150, y, 90, 24, ID_HOSTSCAN);
-    button(L"Copy IP", 246, y, 100, 24, ID_COPYHOST);
-    button(L"Discord", 150, y, 90, 24, ID_DISCORD); y += 32; /* Overtime online: in Rescan's place */
-    online_note = note(host_note, 28, y, 402, 58);
-    /* VIDEO (right column; content x 470..872) */
-    y = 134 + 34;
-    const struct { const wchar_t *text; int id; } video_rows[] = {
-        {L"Game resolution", ID_RESOLUTION}, {L"Display resolution", ID_DISPLAY}, {L"Present mode", ID_PRESENT},
-        {L"Upscaling", ID_UPSCALER}, {L"Sharpening (RCAS)", ID_SHARPNESS}, {L"FPS limit", ID_FPS}};
-    for (int i = 0; i < COUNT(video_rows); ++i, y += 30) {
-        label(video_rows[i].text, 470, y, 130); combo(604, y, 268, video_rows[i].id, 0);
-        SendMessageW(control(video_rows[i].id), CB_SETDROPPEDWIDTH, (WPARAM)sx(330), 0);
-    }
-    y += 4;
-    checkbox(L"Fullscreen", 470, y, 190, ID_FULLSCREEN); checkbox(L"PS4 Pro mode (sharper)", 672, y, 200, ID_NEO); y += 26;
-    checkbox(L"Show the FPS counter", 470, y, 190, ID_SHOWFPS); checkbox(L"Skip the intro videos", 672, y, 200, ID_SKIPMOVIES); y += 30;
-    note(L"2K / 4K (experimental): PS4 Pro with a 4K output; in game choose VIDEO \x2192 Favor Resolution. "
-         L"720p / 1080p on a large screen: Display resolution with Upscaling = AMD FSR 1.0.", 470, y, 402, 50);
+    SendMessageW(control(ID_SHADNET_PASSWORD), EM_SETLIMITTEXT, COUNT(settings.shadnet_password) - 1, 0);
+    column(1); tools_heading = section(L"Host tools");
+    y = field(L"Addresses"); tools_label = field_label;
+    button(L"Look again", FIELD_X(), y, 110, 30, ID_HOSTSCAN);
+    button(L"Copy IP", FIELD_X() + 116, y, 100, 30, ID_COPYHOST);
+    button(L"Open Discord", FIELD_X(), y, 130, 30, ID_DISCORD);
+    /* CONTROLS */
+    page_begin(TAB_CONTROLS);
+    column(0); section(L"Controller");
+    y = field(L"Controller");
+    combo(FIELD_X(), y + 2, FIELD_W, ID_GAMEPAD, 0);
+    SendMessageW(control(ID_GAMEPAD), CB_SETDROPPEDWIDTH, (WPARAM)sx(400), 0);
+    y = field(L"Gamepads");
+    button(L"Look again", FIELD_X(), y, 110, 30, ID_RESCAN);
+    gamepads_note = side_note(FIELD_X() + 120, y, FIELD_W - 120);
+    column(1); section(L"Buttons");
+    y = field(L"Keyboard and pad"); button(L"Change controls...", FIELD_X(), y, 150, 30, ID_CONTROLS);
+    y = field(L"In-game menu");
+    menu_hint = make(L"STATIC", L"L3+R3 or Insert", SS_NOPREFIX | SS_CENTERIMAGE, FIELD_X(), y, FIELD_W, 30, 0);
     /* ADVANCED */
-    y = 476 + 40;
-    checkbox(L"Clear the shader cache at start", 470, y, 210, ID_CLEAR); checkbox(L"Frame statistics", 692, y, 180, ID_STATS); y += 28;
-    checkbox(L"Vulkan validation layer", 470, y, 210, ID_VALIDATION); checkbox(L"Menu input trace", 692, y, 180, ID_TRACE);
-    /* LOGS (full width) */
-    y = 592 + 34;
-    label(L"Log folder", 28, y, 90);
-    edit(settings.log_dir, 122, y, 440, ID_LOGDIR);
-    button(L"Browse...", 570, y, 88, 24, ID_LOGDIR_BROWSE);
-    button(L"Open logs", 666, y, 100, 24, ID_LOGS);
-    button(L"Open data", 772, y, 100, 24, ID_DATA); y += 28;
-    note(L"Empty: the data folder's logs. BB_LOG_DIR wins over it; a shared or network drive works.", 122, y, 750, 18);
-    /* Play / Stop / Steam, then the log of the run. */
-    y = 692;
-    button(L"PLAY", 16, y, 170, 40, ID_PLAY);
-    button(L"STOP", 196, y, 110, 40, ID_STOP);
-    button(L"Add to Steam", 744, y, 140, 40, ID_STEAM); y += 52;
-    log_edit = make(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY, 16, y, 868, CLIENT_H - y - 16, ID_LOG);
+    page_begin(TAB_ADVANCED);
+    column(0); section(L"Updates");
+    y = field(L"Launcher");
+    button(L"Check now", FIELD_X(), y, 110, 30, ID_UPD_CHECK);
+    update_note = side_note(FIELD_X() + 120, y, FIELD_W - 120);
+    y = field(L"Check"); hos_at(ID_UPD_AUTO, 1, FIELD_X(), y, FIELD_W, 2, auto_labels);
+    section(L"Logs");
+    y = field(L"Folders");
+    button(L"Open logs", FIELD_X(), y, 110, 30, ID_LOGS);
+    button(L"Open data", FIELD_X() + 116, y, 110, 30, ID_DATA);
+    y = field(L"Log folder");
+    edit(settings.log_dir, FIELD_X(), y + 3, FIELD_W - 78, ID_LOGDIR);
+    SendMessageW(control(ID_LOGDIR), EM_SETCUEBANNER, TRUE, (LPARAM)L"Beside NHL19.exe");
+    button(L"Browse", FIELD_X() + FIELD_W - 72, y, 72, 30, ID_LOGDIR_BROWSE);
+    column(1); section(L"Troubleshooting");
+    y = field(L"Shader cache"); hos_at(ID_CLEAR, 1, FIELD_X(), y, FIELD_W, 2, cache_labels);
+    y = field(L"Frame statistics"); switch_at(y, ID_STATS);
+    y = field(L"Vulkan validation"); switch_at(y, ID_VALIDATION);
+    y = field(L"Menu input trace"); switch_at(y, ID_TRACE);
+    /* LOG: the run's output */
+    page_begin(TAB_LOG);
+    log_edit = make(L"EDIT", L"", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY, COL_L, CONTENT_TOP,
+                    PAGE_R - 1 - 22 - COL_L, PAGE_BOTTOM - 1 - 18 - CONTENT_TOP, ID_LOG);
     SendMessageW(log_edit, WM_SETFONT, (WPARAM)font_log, TRUE);
     SendMessageW(log_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(sx(6), sx(6)));
     dark_theme(log_edit, L"DarkMode_Explorer");
     SendMessageW(log_edit, EM_SETLIMITTEXT, 0, 0);
+    building_tab = -1;
     {
         const struct { int id, count, selected; const wchar_t *const *names; } combos[] = {
             {ID_RESOLUTION, COUNT(resolution_names), settings.resolution, resolution_names},
@@ -2302,7 +2829,9 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     neo_user = settings.neo;
     set_checked(ID_SHOWFPS, settings.show_fps); set_checked(ID_FULLSCREEN, settings.fullscreen); set_checked(ID_NEO, settings.neo); set_checked(ID_SKIPMOVIES, settings.skip_movies); set_checked(ID_CLEAR, settings.clear_cache);
     set_checked(ID_STATS, settings.frame_stats); set_checked(ID_VALIDATION, settings.validation); set_checked(ID_TRACE, settings.menu_trace);
-    gamepads_refresh(); fill_gamepads(); fill_host_addresses();
+    set_checked(ID_UPD_AUTO, settings.update_never);
+    gamepads_refresh(); fill_gamepads(); gamepads_note_update(); fill_host_addresses();
+    game_status_update();
     set_running(0);
     char version[256]; read_version(version, sizeof(version));
     logf("SacredFire %s (Windows). Data: ", version); logw(L"%ls\n", data);
@@ -2312,6 +2841,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
 #endif
     logw(L"Controllers: %d found; window scale %d%%\n", gamepad_count, (int)(scale * 100));
     ShowWindow(main_window, SW_SHOW);
+    if (!settings.update_never && release_build(version) && !GetEnvironmentVariableW(L"BB_NO_UPDATE_CHECK", NULL, 0)) update_start(0);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         if (ctl_capture_key(&msg)) continue;
