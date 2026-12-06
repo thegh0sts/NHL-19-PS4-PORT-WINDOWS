@@ -843,19 +843,32 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
     });
 }
 
-// bbport BB_IMAGE_WATCH=addr (diagnostics): how the image at that address is used (first 300).
-void TextureCache::WatchImage(const Image& image, const char* what) {
-    static const u64 watched = [] {
-        const char* env = std::getenv("BB_IMAGE_WATCH");
-        return env ? std::strtoull(env, nullptr, 0) : 0ull;
+// bbport BB_IMAGE_WATCH=addr[,addr] (diagnostics): how the images at those addresses are used and
+// which cached image each request resolves to (first 600 lines).
+namespace {
+bool Watched(VAddr address) {
+    static const std::array<u64, 2> watched = [] {
+        std::array<u64, 2> a{};
+        if (const char* env = std::getenv("BB_IMAGE_WATCH")) {
+            char* end = nullptr;
+            a[0] = std::strtoull(env, &end, 0);
+            if (end && *end == ',') a[1] = std::strtoull(end + 1, nullptr, 0);
+        }
+        return a;
     }();
-    if (!watched || image.info.guest_address != watched) {
+    return address && (address == watched[0] || address == watched[1]);
+}
+std::atomic<u32> watch_printed{0};
+} // namespace
+
+void TextureCache::WatchImage(const Image& image, const char* what) {
+    if (!Watched(image.info.guest_address)) {
         return;
     }
-    static std::atomic<u32> printed{0};
-    if (printed.fetch_add(1) < 300) {
-        std::printf("Image watch %#llx: %s, flags %#x\n", (unsigned long long)watched, what,
-                    u32(image.flags));
+    if (watch_printed.fetch_add(1) < 600) {
+        std::printf("Image watch %#llx: %s, %ux%u fmt %u flags %#x\n",
+                    (unsigned long long)image.info.guest_address, what, image.info.size.width,
+                    image.info.size.height, u32(image.info.pixel_format), u32(image.flags));
     }
 }
 
@@ -896,6 +909,33 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
         FreeImage(id);
     }
 }
+
+namespace {
+// NHL 19 ice reflections: a colour buffer set up without the CB size hint is sized from its pitch
+// and padded slice height (1024x512), while the game samples the same surface at its real size
+// (800x450, with a mip chain). Same memory, pitch, tiling and format: one surface, not two images
+// (shadPS4 compares pitch x height and treated them as a pool reuse). BB_PADDED_RT_ALIAS=0: off.
+bool PaddedRenderTargetAlias(const ImageInfo& a, const ImageInfo& b) {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BB_PADDED_RT_ALIAS");
+        return !env || env[0] != '0';
+    }();
+    if (!enabled || a.props.is_block || b.props.is_block || a.pitch != b.pitch ||
+        a.tile_mode != b.tile_mode || a.num_bits != b.num_bits || a.num_samples != 1 ||
+        b.num_samples != 1 || a.pixel_format != b.pixel_format ||
+        a.type != AmdGpu::ImageType::Color2D || b.type != AmdGpu::ImageType::Color2D ||
+        a.resources.layers != 1 || b.resources.layers != 1 || a.size.height == b.size.height) {
+        return false;
+    }
+    const auto& padded = a.size.height > b.size.height ? a : b;
+    const auto& real = a.size.height > b.size.height ? b : a;
+    // The padded one is the render target: its width is the pitch, its height the real height
+    // rounded up to the 64-row macro tile; it has a single level.
+    return padded.size.width == padded.pitch && padded.resources.levels == 1 &&
+           padded.size.height % 64 == 0 && padded.size.height - real.size.height < 64 &&
+           real.size.width <= padded.size.width;
+}
+} // namespace
 
 ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, BindingType binding,
                                           ImageId cache_image_id) {
@@ -982,6 +1022,16 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     if (image_info.guest_address == cache_image.info.guest_address) {
         const u32 lhs_block_size = image_info.num_bits * image_info.num_samples;
         const u32 rhs_block_size = cache_image.info.num_bits * cache_image.info.num_samples;
+        if (PaddedRenderTargetAlias(image_info, cache_image.info)) {
+            // The surface at its real size, over the padded render target: an image of the real
+            // size (with the requested mips) holding the target's contents replaces it. The other
+            // order, the target over the real-size image, renders into that image (a view).
+            if (image_info.size.height < cache_image.info.size.height) {
+                return {ExpandImage(image_info, cache_image_id), -1, -1};
+            }
+            auto result_id = merged_image_id ? merged_image_id : cache_image_id;
+            return {result_id, -1, -1};
+        }
         if (image_info.BlockDim() != cache_image.info.BlockDim() ||
             lhs_block_size != rhs_block_size) {
             static u32 alias_trace_count = 0;
@@ -1296,7 +1346,13 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     auto& new_image = slot_images[new_image_id];
 
     RefreshImage(new_image);
-    runtime.CopyImage(&src_image, &new_image);
+    if (PaddedRenderTargetAlias(src_image.info, new_image.info) &&
+        src_image.info.size.height > new_image.info.size.height) {
+        // NHL 19: a padded render target into the real-size surface (PaddedRenderTargetAlias).
+        runtime.CopyImageMip0Region(&src_image, &new_image);
+    } else {
+        runtime.CopyImage(&src_image, &new_image);
+    }
 
     if (src_image.binding.is_bound || src_image.binding.is_target) {
         src_image.binding.needs_rebind = 1u;
@@ -1455,8 +1511,33 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             view_slice = -1;
 
             const auto& merged_info = image_id ? slot_images[image_id].info : info;
+            const bool watch = Watched(info.guest_address) && watch_printed.load() < 600;
+            const Extent3D cached_size = slot_images[cache_id].info.size;
+            const u64 cached_guest = slot_images[cache_id].info.guest_size;
+            const u32 cached_levels = slot_images[cache_id].info.resources.levels;
+            const VAddr cached_address = slot_images[cache_id].info.guest_address;
+            const auto& ci = slot_images[cache_id].info;
+            const auto cdim = ci.BlockDim();
+            const auto rdim = merged_info.BlockDim();
+            char extra[160];
+            std::snprintf(extra, sizeof extra,
+                          "type %u/%u bits %u/%u samples %u/%u block %ux%u/%ux%u layers %u/%u",
+                          u32(merged_info.type), u32(ci.type), merged_info.num_bits, ci.num_bits,
+                          merged_info.num_samples, ci.num_samples, u32(rdim.width),
+                          u32(rdim.height), u32(cdim.width), u32(cdim.height),
+                          merged_info.resources.layers, ci.resources.layers);
             auto [overlap_image_id, overlap_view_mip, overlap_view_slice] =
                 ResolveOverlap(merged_info, desc.type, cache_id, image_id);
+            if (watch && watch_printed.fetch_add(1) < 600) {
+                std::printf("Image watch %#llx: overlap binding %u requested %ux%u levels %u size %#llx "
+                            "with image %u at %#llx %ux%u levels %u size %#llx -> %u (mip %d) %s\n",
+                            (unsigned long long)info.guest_address, u32(desc.type), info.size.width,
+                            info.size.height, info.resources.levels,
+                            (unsigned long long)info.guest_size, cache_id.index,
+                            (unsigned long long)cached_address, cached_size.width,
+                            cached_size.height, cached_levels, (unsigned long long)cached_guest,
+                            overlap_image_id.index, overlap_view_mip, extra);
+            }
             if (overlap_image_id) {
                 image_id = overlap_image_id;
                 view_mip = overlap_view_mip;
@@ -1508,6 +1589,17 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     Image& image = slot_images[image_id];
     image.tick_accessed_last = scheduler.CurrentTick();
     TouchImage(image);
+    if (Watched(info.guest_address) && watch_printed.fetch_add(1) < 600) {
+        // Which cached image a request at a watched address resolves to.
+        std::printf("Image watch %#llx: find binding %u requested %ux%u pitch %u tile %u size %#llx "
+                    "fmt %u -> image %u %ux%u pitch %u tile %u size %#llx fmt %u (%zu at this address)\n",
+                    (unsigned long long)info.guest_address, u32(desc.type), info.size.width,
+                    info.size.height, info.pitch, u32(info.tile_mode),
+                    (unsigned long long)info.guest_size, u32(info.pixel_format), image_id.index,
+                    image.info.size.width, image.info.size.height, image.info.pitch,
+                    u32(image.info.tile_mode), (unsigned long long)image.info.guest_size,
+                    u32(image.info.pixel_format), image_ids.size());
+    }
 
     // If the image requested is a subresource of the image from cache record its location.
     if (view_mip > 0) {
