@@ -305,6 +305,11 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.3.2 (2026-12-06)
+
+- Fixed: missing reflections on the ice. The reflection was drawn into one copy of an image and
+  the ice read another, empty one
+
 ### v0.3.1 (2026-12-03)
 
 - The Windows download now really contains v0.3.0's changes (Overtime online, the Franchise fix):
