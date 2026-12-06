@@ -911,10 +911,12 @@ void TextureCache::UnmapMemory(VAddr cpu_addr, size_t size) {
 }
 
 namespace {
-// NHL 19 ice reflections: a colour buffer set up without the CB size hint is sized from its pitch
-// and padded slice height (1024x512), while the game samples the same surface at its real size
-// (800x450, with a mip chain). Same memory, pitch, tiling and format: one surface, not two images
-// (shadPS4 compares pitch x height and treated them as a pool reuse). BB_PADDED_RT_ALIAS=0: off.
+// NHL 19-21 ice reflections: a colour buffer set up without the CB size hint is sized from its
+// pitch and slice (1024x512 for an 800x450 surface; 1024x1024 for 960x540 in PS4 Pro mode), while
+// the game samples the same surface at its real size, with a mip chain. Same memory, pitch, tiling
+// and format: one surface, not two images (shadPS4 compares pitch x height and treated them as a
+// pool reuse). With the same pitch and tiling, the real-size surface is the top-left of the padded
+// one, byte for byte, as on the console. BB_PADDED_RT_ALIAS=0: off.
 bool PaddedRenderTargetAlias(const ImageInfo& a, const ImageInfo& b) {
     static const bool enabled = [] {
         const char* env = std::getenv("BB_PADDED_RT_ALIAS");
@@ -929,11 +931,10 @@ bool PaddedRenderTargetAlias(const ImageInfo& a, const ImageInfo& b) {
     }
     const auto& padded = a.size.height > b.size.height ? a : b;
     const auto& real = a.size.height > b.size.height ? b : a;
-    // The padded one is the render target: its width is the pitch, its height the real height
-    // rounded up to the 64-row macro tile; it has a single level.
+    // The padded one is the render target: its width is the pitch, its height a whole number of
+    // 64-row macro tiles at least the real height; it has a single level.
     return padded.size.width == padded.pitch && padded.resources.levels == 1 &&
-           padded.size.height % 64 == 0 && padded.size.height - real.size.height < 64 &&
-           real.size.width <= padded.size.width;
+           padded.size.height % 64 == 0 && real.size.width <= padded.size.width;
 }
 } // namespace
 
