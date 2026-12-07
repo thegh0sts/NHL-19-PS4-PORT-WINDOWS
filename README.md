@@ -305,6 +305,14 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.4.0 (2026-12-07)
+
+- New launcher: tabs, two-column pages, ◀ ▶ selectors and switches, light and dark themes (the
+  sun / moon switch), and art from your own dump across the top
+- **Monitor** setting, for the screen the game opens on
+- The Language list now has NHL 19's own languages
+- The launcher checks GitHub for a newer release and can update itself (Advanced > Updates)
+
 ### v0.3.2 (2026-12-06)
 
 - Fixed: missing reflections on the ice. The reflection was drawn into one copy of an image and
