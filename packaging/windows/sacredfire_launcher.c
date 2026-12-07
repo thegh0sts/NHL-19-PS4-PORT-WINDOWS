@@ -87,6 +87,9 @@ typedef struct {
      * BB_LOG_DIR wins over it. */
     wchar_t log_dir[PATHW];
     int update_never; /* Advanced > Updates: Never (no check at start) */
+    int dark;         /* the footer's Dark mode switch: the navy theme; off (the default): light */
+    int monitor;              /* Display > Monitor: 0 the primary, else its number in SDL's order (BB_DISPLAY) */
+    wchar_t monitor_name[128]; /* and its name, to find it again when the order changes */
 } Settings;
 static Settings settings = {.resolution = 1, .fps_mode = 5, .present_mode = 2, .upscaler = 0, .sharpness = 2, .skip_movies = 0};
 /* Choices of the Video panel (index = the saved value). */
@@ -140,7 +143,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_ONLINE_PROFILE", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
-    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD",
+    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -273,6 +276,8 @@ static void settings_load(void) {
         if (!wcscmp(line, L"game")) wcsncpy(settings.game, value, PATHW - 1);
         else if (!wcscmp(line, L"update")) wcsncpy(settings.update, value, PATHW - 1);
         else if (!wcscmp(line, L"gamepad")) wcsncpy(settings.gamepad, value, 127);
+        else if (!wcscmp(line, L"monitor")) settings.monitor = _wtoi(value) > 0 ? _wtoi(value) : 0;
+        else if (!wcscmp(line, L"monitor_name")) wcsncpy(settings.monitor_name, value, 127);
         else if (!wcscmp(line, L"player")) wcsncpy(settings.player, value, 16);
         else if (!wcscmp(line, L"online_server")) wcsncpy(settings.join_address, value, 255); /* Join's address */
         else if (!wcscmp(line, L"host_address")) wcsncpy(settings.host_address, value, 63);
@@ -296,6 +301,7 @@ static void settings_load(void) {
         else if (!wcscmp(line, L"skip_movies")) settings.skip_movies = _wtoi(value);
         else if (!wcscmp(line, L"log_dir")) wcsncpy(settings.log_dir, value, PATHW - 1);
         else if (!wcscmp(line, L"update_check")) settings.update_never = !_wtoi(value);
+        else if (!wcscmp(line, L"dark")) settings.dark = _wtoi(value) != 0;
         else if (!wcscmp(line, L"display")) settings.display = clampi(_wtoi(value), COUNT(display_names));
         else if (!wcscmp(line, L"language")) { const int i = language_index_of(value); if (i >= 0) settings.language = i; }
     }
@@ -311,7 +317,8 @@ static void settings_save(void) {
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
     wchar_t password[1024]; password_encode(settings.shadnet_password, password, COUNT(password));
     fwprintf(f, L"shadnet_id=%ls\nshadnet_password=%ls\n", settings.shadnet_id, password);
-    fwprintf(f, L"update=%ls\nupdate_check=%d\n", settings.update, !settings.update_never);
+    fwprintf(f, L"update=%ls\nupdate_check=%d\ndark=%d\n", settings.update, !settings.update_never, settings.dark);
+    fwprintf(f, L"monitor=%d\nmonitor_name=%ls\n", settings.monitor, settings.monitor_name);
     fwprintf(f, L"game=%ls\ngamepad=%ls\nneo=%d\nfullscreen=%d\nclear_cache=%d\nvalidation=%d\nframe_stats=%d\nmenu_trace=%d\n"
                 L"resolution=%d\nfps_limit=%ls\npresent_mode=%d\nupscaler=%d\nsharpness=%d\ndisplay=%d\nskip_movies=%d\nlanguage=%ls\nlog_dir=%ls\n",
              settings.game, settings.gamepad, settings.neo, settings.fullscreen, settings.clear_cache, settings.validation,
@@ -858,6 +865,44 @@ static void gamepads_refresh(void) {
     }
 }
 
+/* ---- the monitors (bb-gpu-capabilities --displays: "name<tab>WxH<tab>primary" per line, in SDL's
+ * order: the numbers BB_DISPLAY takes) ---- */
+typedef struct { wchar_t name[128], size[32]; int primary; } Monitor;
+static Monitor monitors[8]; static int monitor_count;
+static void monitors_refresh(void) {
+    monitor_count = 0;
+    if (!exists(caps_exe)) return;
+    static wchar_t line[32768]; line[0] = 0;
+    append_argument(line, 32768, caps_exe); append_argument(line, 32768, L"--displays");
+    static char out[8192];
+    DWORD code = run(line, out, sizeof(out), 0, 10000);
+    if (code == 0xC0000022u) { Sleep(2000); code = run(line, out, sizeof(out), 0, 10000); }
+    if (code != 0) return;
+    for (char *p = out; *p && monitor_count < 8;) {
+        char *end = strchr(p, '\n'); if (end) *end = 0;
+        char *tab = strchr(p, '\t');
+        if (tab) {
+            *tab = 0;
+            char *tab2 = strchr(tab + 1, '\t'); if (tab2) *tab2 = 0;
+            Monitor *m = &monitors[monitor_count];
+            MultiByteToWideChar(CP_UTF8, 0, p, -1, m->name, 128); m->name[127] = 0; trimw(m->name);
+            MultiByteToWideChar(CP_UTF8, 0, tab + 1, -1, m->size, 32); m->size[31] = 0; trimw(m->size);
+            m->primary = tab2 && tab2[1] == '1';
+            ++monitor_count;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+}
+/* The saved monitor's number now: found by name first (monitors renumber when one is unplugged),
+ * then by number; 0 (the primary) when it is gone. */
+static int monitor_index(void) {
+    if (settings.monitor <= 0) return 0;
+    if (settings.monitor_name[0])
+        for (int i = 0; i < monitor_count; ++i) if (!wcscmp(monitors[i].name, settings.monitor_name)) return i + 1;
+    return settings.monitor <= monitor_count && !settings.monitor_name[0] ? settings.monitor : 0;
+}
+
 /* ---- the run: what run.sh does, then the game. Returns the game's exit code. ---- */
 static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     char version[256]; read_version(version, sizeof(version));
@@ -1009,6 +1054,10 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
     }
     game_env(L"BB_MENU_TRACE", settings.menu_trace ? L"1" : NULL);
     game_env(L"BB_GAMEPAD", settings.gamepad[0] ? settings.gamepad : NULL);
+    {   /* The monitor the game opens on (gpu/shim/window.cpp ChooseDisplay): its number in SDL's order. */
+        wchar_t number[16]; _snwprintf(number, 16, L"%d", settings.monitor); number[15] = 0;
+        game_env(L"BB_DISPLAY", settings.monitor > 0 ? number : NULL);
+    }
     game_env(L"BB_USER_NAME", settings.player[0] ? settings.player : NULL); /* the PS4 user name the game shows */
     game_env(L"BB_LANGUAGE", language_ids[settings.language]); /* a BB_LANGUAGE set before the launcher (a .bat) wins */
     /* NHL 19: Offline still runs the network mode, with no server (BB_ONLINE_SERVER=127.0.0.1): that
@@ -1329,9 +1378,9 @@ static void add_to_steam(void) {
 }
 
 /* ---- the window ---- */
-enum { ID_GAME = 100, ID_BROWSE, ID_UPDATE, ID_UPDATE_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
+enum { ID_GAME = 100, ID_BROWSE, ID_UPDATE, ID_UPDATE_BROWSE, ID_PLAYER, ID_LANGUAGE, ID_ONLINE, ID_MODE, ID_HOST, ID_HOSTSCAN, ID_COPYHOST, ID_GAMEPAD, ID_RESCAN, ID_CONTROLS, ID_RESOLUTION, ID_DISPLAY, ID_FPS, ID_PRESENT, ID_UPSCALER, ID_SHARPNESS, ID_MONITOR, ID_SHOWFPS, ID_FULLSCREEN, ID_NEO, ID_SKIPMOVIES, ID_CLEAR, ID_VALIDATION, ID_STATS, ID_TRACE, ID_LOGDIR, ID_LOGDIR_BROWSE,
        ID_PLAY, ID_STOP, ID_STEAM, ID_LOGS, ID_DATA, ID_LOG, ID_SHADNET_ID, ID_SHADNET_PASSWORD, ID_DISCORD,
-       ID_UPD_CHECK, ID_UPD_AUTO, ID_UPD_NOTES, ID_UPD_APPLY, ID_LAST };
+       ID_UPD_CHECK, ID_UPD_AUTO, ID_UPD_NOTES, ID_UPD_APPLY, ID_DARK, ID_SUN, ID_MOON, ID_LAST };
 static HWND controls[ID_LAST - 100];
 static int running;
 static float scale = 1.0f;
@@ -1394,23 +1443,48 @@ static void set_text(HWND h, const wchar_t *text) {
  * edits and lists take their colours from WM_CTLCOLOR*; buttons, tabs and toggle segments are
  * owner-drawn (the themed ones ignore text colours). */
 #define HEX(v) RGB(((v) >> 16) & 255, ((v) >> 8) & 255, (v) & 255)
-#define C_BACKGROUND HEX(0x0C1830)
-#define C_PANEL HEX(0x132548)
-#define C_BORDER HEX(0x33496F)
-#define C_INPUT HEX(0x0A1530)
-#define C_LOG HEX(0x08112A)
-#define C_BUTTON HEX(0x182C55)
-#define C_BUTTON_HOT HEX(0x22386A)
-#define C_STRIP HEX(0x1A3060)
-#define C_GOLD HEX(0xFF7A00)
-#define C_GOLD_LIGHT HEX(0xFFB21E)
-#define C_TAB_ON HEX(0xFF8A1F)
-#define C_TEXT HEX(0xEEF2FA)
-#define C_TEXT_SOFT HEX(0xC9D3E6)
-#define C_TEXT_DIM HEX(0x9FB0CC)
-#define C_TEXT_OFF HEX(0x5D6B8A)
-#define C_GREEN HEX(0x8FE08A)
-#define C_NAVY_INK HEX(0x10203F)
+/* Two themes, switched in the footer (apply_theme): light (the default: pale ice, navy, orange) and
+ * dark (navy, orange). The C_ names read the one in use. */
+typedef struct {
+    COLORREF background, panel, border, input, log, button, button_hot, strip, gold, gold_light, tab_on, arrow, caret,
+             text, text_soft, text_dim, text_off, green, navy_ink, title, button_text, strip_text;
+} Palette;
+static const Palette palette_dark = {
+    .background = HEX(0x0C1830), .panel = HEX(0x132548), .border = HEX(0x33496F), .input = HEX(0x0A1530), .log = HEX(0x08112A),
+    .button = HEX(0x182C55), .button_hot = HEX(0x22386A), .strip = HEX(0x1A3060), .gold = HEX(0xFF7A00), .gold_light = HEX(0xFFB21E),
+    .tab_on = HEX(0xFF8A1F), .arrow = HEX(0xFF8A1F), .caret = HEX(0xFF8A1F), .text = HEX(0xEEF2FA), .text_soft = HEX(0xC9D3E6),
+    .text_dim = HEX(0x9FB0CC), .text_off = HEX(0x5D6B8A), .green = HEX(0x8FE08A), .navy_ink = HEX(0x10203F), .title = HEX(0xFFFFFF),
+    .button_text = HEX(0xEEF2FA), .strip_text = HEX(0xEEF2FA)};
+static const Palette palette_light = {
+    .background = HEX(0xE7ECF4), .panel = HEX(0xF8FAFD), .border = HEX(0xC3CDDC), .input = HEX(0xFFFFFF), .log = HEX(0x0E1A33),
+    .button = HEX(0x10203F), .button_hot = HEX(0x1D3466), .strip = HEX(0x10203F), .gold = HEX(0xE86A00), .gold_light = HEX(0xFFB21E),
+    .tab_on = HEX(0xD95F00), .arrow = HEX(0xFFB21E), .caret = HEX(0xE86A00), .text = HEX(0x0E1A33), .text_soft = HEX(0x33405C),
+    .text_dim = HEX(0x5F6E8A), .text_off = HEX(0xA4AFC2), .green = HEX(0x1E7F3B), .navy_ink = HEX(0xFFFFFF), .title = HEX(0x10203F),
+    .button_text = HEX(0xFFFFFF), .strip_text = HEX(0xEEF2FA)};
+static const Palette *pal = &palette_light;
+#define C_BACKGROUND (pal->background)
+#define C_PANEL (pal->panel)
+#define C_BORDER (pal->border)
+#define C_INPUT (pal->input)
+#define C_LOG (pal->log)
+#define C_BUTTON (pal->button)
+#define C_BUTTON_HOT (pal->button_hot)
+#define C_STRIP (pal->strip)
+#define C_GOLD (pal->gold)
+#define C_GOLD_LIGHT (pal->gold_light)
+#define C_TAB_ON (pal->tab_on)
+#define C_ARROW (pal->arrow)
+#define C_CARET (pal->caret)
+#define C_TEXT (pal->text)
+#define C_TEXT_SOFT (pal->text_soft)
+#define C_TEXT_DIM (pal->text_dim)
+#define C_TEXT_OFF (pal->text_off)
+#define C_GREEN (pal->green)
+#define C_NAVY_INK (pal->navy_ink)   /* text on orange */
+#define C_TITLE (pal->title)
+#define C_BUTTON_TEXT (pal->button_text)
+#define C_STRIP_TEXT (pal->strip_text)
+#define C_ON_GOLD HEX(0x10203F)      /* text on the gold Update and restart, either theme */
 static HBRUSH brush_background, brush_panel, brush_input, brush_log;
 static HFONT font_title, font_small, font_log, font_action, font_name, font_seg, font_strip, font_section, font_label;
 static HWND headings[24]; static int heading_count; /* section headings (orange) */
@@ -1441,6 +1515,8 @@ static HFONT make_font(int height, int weight, const wchar_t *face) { return mak
 /* uxtheme / dwmapi, loaded when present: dark scroll bars and lists, a dark title bar. */
 static HRESULT (WINAPI *p_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 static void dark_theme(HWND h, const wchar_t *name) { if (p_SetWindowTheme) p_SetWindowTheme(h, name, NULL); }
+/* An edit or combo box: dark lists and scroll bars in the dark theme, the system's in the light one. */
+static void field_theme(HWND h) { if (p_SetWindowTheme) p_SetWindowTheme(h, pal == &palette_dark ? L"DarkMode_CFD" : L"Explorer", NULL); }
 static void theme_load(HWND window) {
     HMODULE ux = LoadLibraryW(L"uxtheme.dll");
     if (ux) { FARPROC f = GetProcAddress(ux, "SetWindowTheme"); if (f) memcpy(&p_SetWindowTheme, &f, sizeof f); }
@@ -1448,7 +1524,7 @@ static void theme_load(HWND window) {
     FARPROC f = dwm ? GetProcAddress(dwm, "DwmSetWindowAttribute") : NULL;
     if (!f) return;
     HRESULT (WINAPI *set)(HWND, DWORD, LPCVOID, DWORD); memcpy(&set, &f, sizeof f);
-    const BOOL dark = TRUE; const COLORREF caption = C_BACKGROUND, border = C_BORDER;
+    const BOOL dark = pal == &palette_dark; const COLORREF caption = C_BACKGROUND, border = C_BORDER;
     if (FAILED(set(window, 20, &dark, sizeof dark))) set(window, 19, &dark, sizeof dark); /* DWMWA_USE_IMMERSIVE_DARK_MODE */
     set(window, 35, &caption, sizeof caption); set(window, 34, &border, sizeof border); /* Windows 11: caption / border colour */
 }
@@ -1468,7 +1544,7 @@ static void banner_load(const wchar_t *game) {
     const int W = sx(CLIENT_W), H = sx(ART_H);
     unsigned char *out = malloc((size_t)W * H * 4), *pixels = NULL;
     if (!out) return;
-    for (size_t i = 0; i < (size_t)W * H; ++i) { out[4 * i] = 0x00; out[4 * i + 1] = 0x7A; out[4 * i + 2] = 0xFF; out[4 * i + 3] = 255; }
+    for (size_t i = 0; i < (size_t)W * H; ++i) { out[4 * i] = GetBValue(C_GOLD); out[4 * i + 1] = GetGValue(C_GOLD); out[4 * i + 2] = GetRValue(C_GOLD); out[4 * i + 3] = 255; }
     wchar_t path[PATHW]; int found = 0;
     join(path, PATHW, root, L"banner.png"); found = exists(path);
     if (!found && game[0]) { join(path, PATHW, game, L"sce_sys\\pic1.png"); found = exists(path); }
@@ -1505,8 +1581,9 @@ static void banner_load(const wchar_t *game) {
         const int a = 153 * (y - (H - fade)) / fade; /* 0..153 of 255 */
         for (int x = 0; x < W; ++x) {
             unsigned char *o = out + ((size_t)y * W + x) * 4;
-            o[0] = (unsigned char)(o[0] + (0x30 - o[0]) * a / 255); o[1] = (unsigned char)(o[1] + (0x18 - o[1]) * a / 255);
-            o[2] = (unsigned char)(o[2] + (0x0C - o[2]) * a / 255);
+            o[0] = (unsigned char)(o[0] + ((int)GetBValue(C_BACKGROUND) - o[0]) * a / 255);
+            o[1] = (unsigned char)(o[1] + ((int)GetGValue(C_BACKGROUND) - o[1]) * a / 255);
+            o[2] = (unsigned char)(o[2] + ((int)GetRValue(C_BACKGROUND) - o[2]) * a / 255);
         }
     }
     BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = W, .biHeight = -H, .biPlanes = 1,
@@ -1543,7 +1620,7 @@ static void paint_window(HDC dc, RECT client) {
     /* The header: NHL 19 and PC PORT on the left; the launcher version with the game line under
      * it on the right. */
     RECT t = {sx(28), sx(HEADER_TOP + 12), sx(460), sx(HEADER_TOP + 42)};
-    SelectObject(dc, font_title); SetTextColor(dc, HEX(0xFFFFFF));
+    SelectObject(dc, font_title); SetTextColor(dc, C_TITLE);
     DrawTextW(dc, L"NHL 19", -1, &t, DT_SINGLELINE | DT_LEFT | DT_BOTTOM | DT_NOPREFIX);
     RECT measure = t; DrawTextW(dc, L"NHL 19", -1, &measure, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
     t.left += measure.right - measure.left + sx(12); t.bottom -= sx(4);
@@ -1577,7 +1654,7 @@ static void paint_window(HDC dc, RECT client) {
         DrawTextW(dc, headline, -1, &h, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX);
         RECT m = h; DrawTextW(dc, headline, -1, &m, DT_SINGLELINE | DT_LEFT | DT_NOPREFIX | DT_CALCRECT);
         h.left += m.right - m.left + sx(6);
-        SelectObject(dc, ui_font); SetTextColor(dc, C_TEXT);
+        SelectObject(dc, ui_font); SetTextColor(dc, C_STRIP_TEXT);
         DrawTextW(dc, detail, -1, &h, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     /* The page under the tabs: navy with a border, square at the top (the tabs sit on it), and a
@@ -1593,7 +1670,7 @@ static void paint_window(HDC dc, RECT client) {
         RECT tr; GetWindowRect(tab_buttons[current_tab], &tr); MapWindowPoints(NULL, main_window, (POINT *)&tr, 2);
         const int cx = (tr.left + tr.right) / 2, a = sx(7);
         const POINT caret[3] = {{cx - a, page.top}, {cx + a, page.top}, {cx, page.top + a}};
-        HBRUSH brush = CreateSolidBrush(C_TAB_ON);
+        HBRUSH brush = CreateSolidBrush(C_CARET);
         HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
         Polygon(dc, caret, 3);
         SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(brush);
@@ -1605,11 +1682,36 @@ static void draw_button(const DRAWITEMSTRUCT *d) {
     const int id = (int)d->CtlID;
     HDC dc = d->hDC; RECT r = d->rcItem;
     const int enabled = !(d->itemState & ODS_DISABLED), pressed = (d->itemState & ODS_SELECTED) != 0, hot = enabled && hot_window == d->hwndItem;
-    const int on_strip = id == ID_UPD_APPLY || id == ID_UPD_NOTES, in_footer = id == ID_PLAY || id == ID_STOP || id == ID_STEAM;
+    const int on_strip = id == ID_UPD_APPLY || id == ID_UPD_NOTES, in_footer = id == ID_PLAY || id == ID_STOP || id == ID_STEAM || id == ID_DARK || id == ID_SUN || id == ID_MOON;
     fill(dc, r, on_strip ? C_STRIP : in_footer ? C_BACKGROUND : C_PANEL);
     wchar_t text[128]; GetWindowTextW(d->hwndItem, text, COUNT(text));
     SetBkMode(dc, TRANSPARENT);
     const int focus = (d->itemState & ODS_FOCUS) && !(d->itemState & ODS_NOFOCUSRECT);
+    if (id == ID_SUN || id == ID_MOON) {
+        /* The theme's icons: orange for the theme in use, dim for the other (gold on hover). */
+        const int moon = id == ID_MOON, active = checked(ID_DARK) == moon;
+        const COLORREF ink = hot ? C_GOLD_LIGHT : active ? C_GOLD : C_TEXT_DIM;
+        const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        if (!moon) {
+            HPEN pen = CreatePen(PS_SOLID, sx(2), ink); HGDIOBJ old_pen = SelectObject(dc, pen), old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            const int c = sx(4); Ellipse(dc, cx - c, cy - c, cx + c + 1, cy + c + 1);
+            static const signed char ray[8][2] = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+            for (int i = 0; i < 8; ++i) { /* 6.5..9 from the centre (diagonals scaled by 1/sqrt 2) */
+                const int a = i % 2 ? sx(5) : sx(7), b = i % 2 ? sx(7) : sx(9);
+                MoveToEx(dc, cx + ray[i][0] * a, cy + ray[i][1] * a, NULL); LineTo(dc, cx + ray[i][0] * b, cy + ray[i][1] * b);
+            }
+            SelectObject(dc, old_pen); SelectObject(dc, old_brush); DeleteObject(pen);
+        } else {
+            /* A crescent: a disc, then a disc of the background over its upper right. */
+            const int rr = sx(8), o = sx(5);
+            HBRUSH full = CreateSolidBrush(ink), cut = CreateSolidBrush(C_BACKGROUND);
+            HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN)), old_brush = SelectObject(dc, full);
+            Ellipse(dc, cx - rr, cy - rr, cx + rr + 1, cy + rr + 1);
+            SelectObject(dc, cut); Ellipse(dc, cx - rr + o, cy - rr - o / 2, cx + rr + o + 1, cy + rr - o / 2 + 1);
+            SelectObject(dc, old_pen); SelectObject(dc, old_brush); DeleteObject(full); DeleteObject(cut);
+        }
+        return;
+    }
     if (id >= 100 && id < ID_LAST && is_check[id - 100]) {
         /* A switch: a track with its knob, at the left of the control column (orange when on). */
         const int on = check_state[id - 100], tw = sx(46), th = sx(26), top = r.top + (r.bottom - r.top - th) / 2;
@@ -1634,17 +1736,17 @@ static void draw_button(const DRAWITEMSTRUCT *d) {
     }
     COLORREF face, border, ink; int width = 1; HFONT font = ui_font;
     if (id == ID_PLAY) {
-        face = !enabled ? HEX(0x1B2D57) : pressed ? HEX(0xD96400) : hot ? HEX(0xFF8E26) : C_GOLD;
+        face = !enabled ? C_BORDER : pressed || hot ? C_TAB_ON : C_GOLD;
         border = !enabled ? C_BORDER : face; ink = enabled ? C_NAVY_INK : C_TEXT_DIM; font = font_action;
     } else if (id == ID_STOP) {
-        face = !enabled ? C_BACKGROUND : pressed ? HEX(0x3A2410) : hot ? HEX(0x2A1F1A) : C_BACKGROUND;
-        border = enabled ? C_GOLD : C_BORDER; ink = enabled ? C_GOLD_LIGHT : C_TEXT_OFF; width = sx(2); font = font_action;
+        face = !enabled ? C_BACKGROUND : pressed ? C_BORDER : hot ? C_PANEL : C_BACKGROUND;
+        border = enabled ? C_GOLD : C_BORDER; ink = enabled ? C_TAB_ON : C_TEXT_OFF; width = sx(2); font = font_action;
     } else if (id == ID_UPD_APPLY) {
         face = !enabled ? C_BORDER : pressed ? HEX(0xE09A10) : hot ? HEX(0xFFC24A) : C_GOLD_LIGHT;
-        border = face; ink = enabled ? C_NAVY_INK : C_TEXT_DIM; font = font_seg;
+        border = face; ink = enabled ? C_ON_GOLD : C_TEXT_DIM; font = font_seg;
     } else {
         face = !enabled ? C_PANEL : pressed ? C_INPUT : hot ? C_BUTTON_HOT : C_BUTTON;
-        border = !enabled ? C_BORDER : hot ? C_GOLD_LIGHT : C_GOLD; ink = !enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TEXT;
+        border = !enabled ? C_BORDER : hot ? C_GOLD_LIGHT : C_GOLD; ink = !enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_BUTTON_TEXT;
         font = font_seg;
     }
     rounded(dc, r, face, border, width, sx(8));
@@ -1705,7 +1807,7 @@ static void draw_hos(const DRAWITEMSTRUCT *d, int g, int part) {
     const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2, aw = sx(4), ah = sx(5);
     const POINT left[3] = {{cx + aw, cy - ah}, {cx + aw, cy + ah}, {cx - aw, cy}};
     const POINT right[3] = {{cx - aw, cy - ah}, {cx - aw, cy + ah}, {cx + aw, cy}};
-    HBRUSH brush = CreateSolidBrush(!enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_TAB_ON);
+    HBRUSH brush = CreateSolidBrush(!enabled ? C_TEXT_OFF : hot ? C_GOLD_LIGHT : C_ARROW);
     HGDIOBJ old_brush = SelectObject(dc, brush), old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
     Polygon(dc, part == 0 ? left : right, 3);
     SelectObject(dc, old_brush); SelectObject(dc, old_pen); DeleteObject(brush);
@@ -1739,12 +1841,12 @@ static HWND button(const wchar_t *text, int x, int y, int w, int h, int id) {
 static HWND checkbox(const wchar_t *text, int x, int y, int w, int id) { is_check[id - 100] = 1; return button(text, x, y, w, 22, id); }
 static HWND combo(int x, int y, int w, int id, int editable) {
     HWND c = make(L"COMBOBOX", L"", (editable ? CBS_DROPDOWN | CBS_AUTOHSCROLL : CBS_DROPDOWNLIST) | WS_VSCROLL | WS_TABSTOP, x, y, w, 300, id);
-    dark_theme(c, L"DarkMode_CFD");
+    field_theme(c);
     return c;
 }
 static HWND edit(const wchar_t *text, int x, int y, int w, int id) {
     HWND e = make(L"EDIT", text, WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, x, y, w, 24, id);
-    dark_theme(e, L"DarkMode_CFD");
+    field_theme(e);
     return e;
 }
 /* A selector at x, y, w wide (96 DPI) for bound (see Hos). */
@@ -2198,6 +2300,13 @@ static void read_controls(void) {
     settings.fullscreen = checked(ID_FULLSCREEN); settings.neo = neo_user; settings.skip_movies = checked(ID_SKIPMOVIES); settings.clear_cache = checked(ID_CLEAR);
     settings.validation = checked(ID_VALIDATION); settings.frame_stats = checked(ID_STATS); settings.menu_trace = checked(ID_TRACE);
     settings.update_never = checked(ID_UPD_AUTO);
+    settings.dark = checked(ID_DARK);
+    if (monitor_count) { /* no list (the helper failed): the saved monitor stays */
+        const int m = (int)SendMessageW(control(ID_MONITOR), CB_GETCURSEL, 0, 0);
+        settings.monitor = m > 0 && m <= monitor_count ? m : 0;
+        if (settings.monitor) wcsncpy(settings.monitor_name, monitors[m - 1].name, 127); else settings.monitor_name[0] = 0;
+        settings.monitor_name[127] = 0;
+    }
     settings.resolution = clampi((int)SendMessageW(control(ID_RESOLUTION), CB_GETCURSEL, 0, 0), COUNT(resolution_names));
     settings.fps_mode = clampi((int)SendMessageW(control(ID_FPS), CB_GETCURSEL, 0, 0), COUNT(fps_names));
     settings.present_mode = clampi((int)SendMessageW(control(ID_PRESENT), CB_GETCURSEL, 0, 0), COUNT(present_names));
@@ -2486,6 +2595,27 @@ static void game_folder_changed(void) {
     game_status_update();
     InvalidateRect(main_window, NULL, FALSE);
 }
+/* The footer's Dark mode switch: the palette, the brushes, the edits' and lists' themes, the caption
+ * and the art's fade follow at once; sacredfire.ini keeps it (dark=). */
+static void apply_theme(int dark) {
+    pal = dark ? &palette_dark : &palette_light;
+    HBRUSH old[4] = {brush_background, brush_panel, brush_input, brush_log};
+    brush_background = CreateSolidBrush(C_BACKGROUND); brush_panel = CreateSolidBrush(C_PANEL);
+    brush_input = CreateSolidBrush(C_INPUT); brush_log = CreateSolidBrush(C_LOG);
+    if (main_window) {
+        SetClassLongPtrW(main_window, GCLP_HBRBACKGROUND, (LONG_PTR)brush_background);
+        theme_load(main_window);
+        for (HWND c = GetWindow(main_window, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+            wchar_t cls[16] = L""; GetClassNameW(c, cls, COUNT(cls));
+            if (c != log_edit && (!_wcsicmp(cls, L"Edit") || !_wcsicmp(cls, L"ComboBox"))) field_theme(c);
+        }
+        wchar_t folder[PATHW]; GetWindowTextW(control(ID_GAME), folder, PATHW); trimw(folder);
+        banner_load(folder);
+        RedrawWindow(main_window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+    }
+    for (int i = 0; i < 4; ++i) if (old[i]) DeleteObject(old[i]);
+}
+static void theme_changed(void) { apply_theme(checked(ID_DARK)); read_controls(); /* saves it */ }
 static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_VSCROLL: {
@@ -2514,8 +2644,16 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
     case WM_COMMAND: {
         const int id = LOWORD(wparam), code = HIWORD(wparam);
         /* Owner-drawn check boxes toggle themselves (a quick second click arrives as a double click). */
+        if (id == ID_SUN || id == ID_MOON) { /* the sun picks light, the moon dark */
+            if ((code == BN_CLICKED || code == BN_DOUBLECLICKED) && checked(ID_DARK) != (id == ID_MOON)) { set_checked(ID_DARK, id == ID_MOON); theme_changed(); }
+            return 0;
+        }
         if (id >= 100 && id < ID_LAST && is_check[id - 100]) {
-            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) { set_checked(id, !checked(id)); if (id == ID_NEO) neo_user = checked(id); }
+            if (code == BN_CLICKED || code == BN_DOUBLECLICKED) {
+                set_checked(id, !checked(id));
+                if (id == ID_NEO) neo_user = checked(id);
+                if (id == ID_DARK) theme_changed();
+            }
             return 0;
         }
         if (id >= ID_TAB && id < ID_TAB + TAB_COUNT) { if (code == BN_CLICKED || code == BN_DOUBLECLICKED) tab_select(id - ID_TAB); return 0; }
@@ -2670,8 +2808,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     font_strip = make_font(13, FW_BOLD, L"Segoe UI");
     font_small = make_font(12, FW_NORMAL, L"Segoe UI");
     font_log = make_font(12, FW_NORMAL, L"Consolas");
-    brush_background = CreateSolidBrush(C_BACKGROUND); brush_panel = CreateSolidBrush(C_PANEL);
-    brush_input = CreateSolidBrush(C_INPUT); brush_log = CreateSolidBrush(C_LOG);
+    apply_theme(settings.dark); /* the palette and brushes; no window yet */
     WNDCLASSW wc = {.lpfnWndProc = window_proc, .hInstance = instance, .hCursor = LoadCursorW(NULL, IDC_ARROW),
                     .hbrBackground = brush_background, .lpszClassName = L"NHL19NativeLauncher", .hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1))};
     RegisterClassW(&wc);
@@ -2704,6 +2841,14 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     button(L"Play", 28, FOOTER_TOP + 14, 170, 46, ID_PLAY);
     button(L"Stop", 208, FOOTER_TOP + 14, 110, 46, ID_STOP);
     button(L"Add to Steam", PAGE_R - 130, FOOTER_TOP + 14, 130, 46, ID_STEAM);
+    /* Light / dark, left of Add to Steam: a sun, the switch, a crescent moon (a click on either picks
+     * that theme). */
+    SetWindowSubclass(make(L"BUTTON", L"Light mode", BS_OWNERDRAW, PAGE_R - 130 - 24 - 22 - 8 - 46 - 8 - 22, FOOTER_TOP + 14, 22, 46, ID_SUN),
+                      hover_proc, (UINT_PTR)ID_SUN, 0);
+    SetWindowSubclass(make(L"BUTTON", L"Dark mode", BS_OWNERDRAW, PAGE_R - 130 - 24 - 22, FOOTER_TOP + 14, 22, 46, ID_MOON),
+                      hover_proc, (UINT_PTR)ID_MOON, 0);
+    checkbox(L"", PAGE_R - 130 - 24 - 22 - 8 - 46, FOOTER_TOP + 14, 46, ID_DARK);
+    SetWindowPos(control(ID_DARK), NULL, 0, 0, sx(46), sx(46), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     /* The update strip's buttons: shown with it (strip_show). */
     show_item(button(L"What's new", 630, STRIP_TOP + 7, 85, 28, ID_UPD_NOTES), 0);
     show_item(button(L"Update and restart", PAGE_R - 9 - 140, STRIP_TOP + 7, 140, 28, ID_UPD_APPLY), 0);
@@ -2737,6 +2882,18 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     /* DISPLAY */
     page_begin(TAB_DISPLAY);
     column(0); section(L"Picture");
+    {   /* Monitor: the primary, or one by number (BB_DISPLAY); the list is read once at start. */
+        static wchar_t monitor_text[9][96]; static const wchar_t *monitor_labels[9];
+        monitors_refresh();
+        wcscpy(monitor_text[0], L"Primary");
+        for (int i = 0; i < monitor_count; ++i)
+            if (monitors[i].primary) { _snwprintf(monitor_text[0], 96, L"Primary: %ls", monitors[i].name); monitor_text[0][95] = 0; }
+        for (int i = 0; i < monitor_count; ++i) { _snwprintf(monitor_text[i + 1], 96, L"%d: %ls", i + 1, monitors[i].name); monitor_text[i + 1][95] = 0; }
+        for (int i = 0; i <= monitor_count; ++i) monitor_labels[i] = monitor_text[i];
+        y = field(L"Monitor"); hos_at(ID_MONITOR, 0, FIELD_X(), y, FIELD_W, monitor_count + 1, monitor_labels);
+        for (int i = 0; i <= monitor_count; ++i) SendMessageW(control(ID_MONITOR), CB_ADDSTRING, 0, (LPARAM)monitor_labels[i]);
+        SendMessageW(control(ID_MONITOR), CB_SETCURSEL, (WPARAM)monitor_index(), 0);
+    }
     y = field(L"Game resolution"); hos_at(ID_RESOLUTION, 0, FIELD_X(), y, FIELD_W, 2, resolution_labels);
     y = field(L"Display resolution"); hos_at(ID_DISPLAY, 0, FIELD_X(), y, FIELD_W, 4, display_labels);
     y = field(L"Upscaling"); hos_at(ID_UPSCALER, 0, FIELD_X(), y, FIELD_W, 2, upscaler_labels);
@@ -2760,8 +2917,8 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     y = field(L"Host address"); host_label = field_label;
     combo(FIELD_X(), y + 2, FIELD_W, ID_HOST, 1);
     SendMessageW(control(ID_HOST), CB_SETDROPPEDWIDTH, (WPARAM)sx(380), 0);
-    dark_theme(make(L"EDIT", settings.shadnet_password, WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, FIELD_X(), y + 3, FIELD_W, 24,
-                    ID_SHADNET_PASSWORD), L"DarkMode_CFD");
+    field_theme(make(L"EDIT", settings.shadnet_password, WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP, FIELD_X(), y + 3, FIELD_W, 24,
+                    ID_SHADNET_PASSWORD));
     SendMessageW(control(ID_SHADNET_PASSWORD), EM_SETLIMITTEXT, COUNT(settings.shadnet_password) - 1, 0);
     column(1); tools_heading = section(L"Host tools");
     y = field(L"Addresses"); tools_label = field_label;
@@ -2830,6 +2987,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     set_checked(ID_SHOWFPS, settings.show_fps); set_checked(ID_FULLSCREEN, settings.fullscreen); set_checked(ID_NEO, settings.neo); set_checked(ID_SKIPMOVIES, settings.skip_movies); set_checked(ID_CLEAR, settings.clear_cache);
     set_checked(ID_STATS, settings.frame_stats); set_checked(ID_VALIDATION, settings.validation); set_checked(ID_TRACE, settings.menu_trace);
     set_checked(ID_UPD_AUTO, settings.update_never);
+    set_checked(ID_DARK, settings.dark);
     gamepads_refresh(); fill_gamepads(); gamepads_note_update(); fill_host_addresses();
     game_status_update();
     set_running(0);
