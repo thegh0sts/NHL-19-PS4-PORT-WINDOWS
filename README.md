@@ -305,7 +305,7 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
-### v0.4.0 (2026-12-07)
+### v0.3.3 (2026-12-07)
 
 - New launcher: tabs, two-column pages, ◀ ▶ selectors and switches, light and dark themes (the
   sun / moon switch), and art from your own dump across the top
