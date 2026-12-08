@@ -386,6 +386,21 @@ constexpr u64 CopyBesideGpuMax = 256_KB;
 std::atomic<u64> beside_copies{0}, beside_bytes{0}, beside_gpu_parts{0}, beside_over_gpu{0},
     beside_failed{0};
 
+// NHL 19 (BB_READBACK_PREWAIT, default on; 0 turns it off): a readback a guest thread asks for
+// ran on the GPU command thread and waited there for the GPU to finish the work that wrote the
+// bytes (~6 ms for the 4-byte value the game reads ~40 times a second in matches: a quarter of
+// that thread's time in the pre-game and replays, which are bound by it). The faulting thread
+// now does that wait itself first: the command thread only submits the work if it is still
+// being recorded, then decodes on while the GPU runs it; the readback then finds the work done.
+bool ReadbackPrewaitEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_READBACK_PREWAIT");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+std::atomic<u64> prewaits{0}, prewait_flushes{0}, prewait_ns{0};
+
 enum class TwinRun { None, Unchanged, Changed };
 
 /// Calls func(start, end, TwinRun) over [begin, end) in order (twins_mutex held).
@@ -1096,6 +1111,49 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             memory_tracker->MarkRegionAsCpuModified(device_addr, size);
         }
     };
+    // NHL 19 (BB_READBACK_PREWAIT): this thread waits for the GPU, not the command thread.
+    if (!assume_locks && !Vulkan::DrawPipe::OnStageB() && !TwinsEnabled() &&
+        ReadbackPrewaitEnabled()) {
+        // The bytes the readback will download: the faulting pages for a write, the 512 KiB
+        // window for a read (as flush_request; a wider range only waits longer here).
+        const VAddr from = is_write ? Common::AlignDown(device_addr, TRACKER_BYTES_PER_PAGE)
+                                    : Common::AlignDown(device_addr, 512_KB);
+        const VAddr to = is_write ? Common::AlignUp(device_addr + size, TRACKER_BYTES_PER_PAGE)
+                                  : std::max<VAddr>(from + 512_KB, device_addr + size);
+        boost::container::small_vector<std::pair<VAddr, VAddr>, 8> runs;
+        {
+            std::shared_lock rl{gpu_ranges_mutex};
+            gpu_modified_ranges.ForEachInRange(from, to - from,
+                                               [&](VAddr a, VAddr b) { runs.emplace_back(a, b); });
+        }
+        u64 tick = 0;
+        for (const auto& [a, b] : runs) {
+            tick = std::max(tick, WriteTicks().Newest(a, b - a));
+        }
+        if (tick != 0 && !scheduler.IsFree(tick)) {
+            const auto start = std::chrono::steady_clock::now();
+            if (tick >= scheduler.CurrentTick()) {
+                // Still being recorded: the draw recording thread submits it as an ordered task
+                // after the draws already handed to it (no drain of the command thread, which
+                // goes on decoding). Those draws' writes are noted by then: the tick again.
+                WaitWatch::Scope wait{"the draw recording thread submitting work for a readback"};
+                liverpool->SendInOrderCommand([this] { scheduler.Flush(); });
+                prewait_flushes.fetch_add(1, std::memory_order_relaxed);
+                for (const auto& [a, b] : runs) {
+                    tick = std::max(tick, WriteTicks().Newest(a, b - a));
+                }
+            }
+            if (tick < scheduler.CurrentTick()) {
+                WaitWatch::Scope wait{"the GPU work a readback downloads (faulting thread)"};
+                scheduler.GetWorkSemaphore()->Wait(tick);
+            }
+            prewaits.fetch_add(1, std::memory_order_relaxed);
+            prewait_ns.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - start)
+                                         .count()),
+                                 std::memory_order_relaxed);
+        }
+    }
     // bbport: stage B of the draw pipe runs packets for the command processor (an EOP's image
     // downloads under BB_GUEST_IN_PLACE invalidate here), while the command processor may be
     // draining the pipe: sending the request to it would deadlock, so it runs in place.
@@ -2912,6 +2970,13 @@ void BufferCache::Maintain() {
             std::printf("Buffer downloads (5 s): %llu empty, %llu with payload, %llu bytes\n",
                         (unsigned long long)empty, (unsigned long long)payloads,
                         (unsigned long long)downloaded);
+        }
+        // NHL 19 (BB_READBACK_PREWAIT): readbacks whose GPU wait ran on the faulting thread.
+        if (const u64 waits = prewaits.exchange(0, std::memory_order_relaxed)) {
+            std::printf("Readback waits on the faulting thread (5 s): %.1f/s, %.2f ms each, "
+                        "%.1f/s submitted early\n",
+                        waits / 5.0, double(prewait_ns.exchange(0)) / 1e6 / double(waits),
+                        prewait_flushes.exchange(0) / 5.0);
         }
         // NHL 19 (BB_COPY_BESIDE_GPU): copies onto GPU-written pages done without a fault.
         const u64 beside = beside_copies.exchange(0, std::memory_order_relaxed);

@@ -9,6 +9,9 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstdio>
 
 #include "common/assert.h"
 #include "common/types.h"
@@ -42,6 +45,7 @@ public:
         if (in_use()) {
             Retire();
             if (in_use()) {
+                ReportFull(at, size);
                 return std::nullopt;
             }
         }
@@ -66,18 +70,55 @@ public:
     /// Stage B, after recording a packet whose allocations end at `end`. Stamps of one
     /// submission tick are merged: only the last end per tick is published.
     void Stamp(u64 end) {
-        if (end == pending_end) {
-            return;
-        }
+        // NHL 19: the pending stamp goes out once its tick is over, also when this packet
+        // allocated nothing (end unchanged). It used to wait for an end that differed, and when
+        // the ring filled up no packet allocated any more: the last region was never retired and
+        // the ring stayed full for the rest of the run (from a match's pre-game on, 2026-12-08:
+        // every constant buffer left to the draw recording thread).
         const u64 tick = scheduler.CurrentTick();
         if (tick != pending_tick && pending_end != last_published) {
             Publish(pending_end, pending_tick);
+        }
+        if (end == pending_end) {
+            return;
         }
         pending_end = end;
         pending_tick = tick;
     }
 
 private:
+    /// NHL 19 (BB_SECTIONS): why the ring is full, once every 5 s while it is.
+    void ReportFull(u64 at, u64 size) {
+        static const bool on = [] {
+            const char* env = std::getenv("BB_SECTIONS");
+            return env && env[0] == '1';
+        }();
+        if (!on) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_report < std::chrono::seconds(5)) {
+            return;
+        }
+        last_report = now;
+        const u64 tail = stamps_tail.load(std::memory_order_acquire);
+        const u64 head = stamps_head.load(std::memory_order_acquire);
+        const auto& oldest = stamps[tail % stamps.size()];
+        auto* semaphore = scheduler.GetWorkSemaphore();
+        std::printf("Constant ring full: allocation %llu KB at %llu MB (ring %llu MB), retired up to "
+                    "%llu MB (%llu MB behind); stamps %llu queued (tail %llu, head %llu), oldest "
+                    "end %llu MB tick %llu; GPU at tick %llu, recording tick %llu\n",
+                    (unsigned long long)(size >> 10), (unsigned long long)(at >> 20),
+                    (unsigned long long)(Capacity >> 20), (unsigned long long)(retired >> 20),
+                    (unsigned long long)((at - retired) >> 20), (unsigned long long)(head - tail),
+                    (unsigned long long)tail, (unsigned long long)head,
+                    (unsigned long long)(head > tail ? oldest.end >> 20 : 0),
+                    (unsigned long long)(head > tail ? oldest.tick : 0),
+                    (unsigned long long)semaphore->KnownGpuTick(),
+                    (unsigned long long)scheduler.CurrentTick());
+        std::fflush(stdout);
+    }
+
     void Publish(u64 end, u64 tick) {
         const u64 at = stamps_head.load(std::memory_order_relaxed);
         if (at - stamps_tail.load(std::memory_order_acquire) >= stamps.size()) {
@@ -110,6 +151,7 @@ private:
     u64 retired = 0;      ///< stage A: the GPU is done with everything before this
     u64 pending_end = 0, pending_tick = 0, last_published = 0; ///< stage B
     std::array<StampEntry, 1024> stamps{};
+    std::chrono::steady_clock::time_point last_report{};
     alignas(64) std::atomic<u64> stamps_head{0}; ///< stage B writes
     alignas(64) std::atomic<u64> stamps_tail{0}; ///< stage A reads
 };

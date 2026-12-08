@@ -19,6 +19,7 @@
 #include "bbport_copy.h"
 #include "bbport_toggles.h"
 #include "bbport_backports.h"
+#include "bbport_sections.h"
 #include <cstdio>
 #include <boost/preprocessor/stringize.hpp>
 
@@ -141,6 +142,7 @@ void Liverpool::ProcessCommands() {
         // arrived between the two checks run beside the recording thread — two threads in the
         // scheduler's chunks (null chunk crashes in HandOver/SmallGuestCopy, lost chunks, hangs).
         if (rasterizer) {
+            BB_ASECTION(ACmdDrain);
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
         }
         Common::UniqueFunction<void> callback{};
@@ -153,6 +155,7 @@ void Liverpool::ProcessCommands() {
             command_queue.pop();
             --num_commands;
         }
+        BB_ASECTION(ACmdRun);
         callback();
     }
 }
@@ -1207,6 +1210,7 @@ void ReportBadPacket(uintptr_t base, std::size_t dwords, const u32* at, u64 seq,
 Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<const u32> ccb,
                                            u64 seq, std::shared_ptr<SubmittedCopy> copy) {
     FIBER_ENTER(dcb_task_name);
+    BbSections::decoding_thread = true; // BB_SECTIONS: stage A's parts
     // Top-level buffers enqueued for the draw preparation workers (nested IBs are not).
     Vulkan::DrawPreparation* draw_prep =
         seq != NoSeq && rasterizer ? &rasterizer->GetDrawPreparation() : nullptr;
@@ -1274,7 +1278,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     const auto base_addr = reinterpret_cast<uintptr_t>(dcb.data());
     const std::size_t dcb_dwords = dcb.size();
     while (!dcb.empty()) {
-        ProcessCommands();
+        {
+            BB_ASECTION(ACommands);
+            ProcessCommands();
+        }
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
         const u32 type = header->type;
@@ -1314,7 +1321,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         case 3:
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
-            ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty);
+            {
+                BB_ASECTION(ARegisters);
+                ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty);
+            }
             // DmaData to 0x3022C does nothing here (skipped below): no need to wait.
             if (rasterizer && !PipelinedOpcode(opcode) &&
                 !(opcode == PM4ItOpcode::DmaData &&
@@ -1484,7 +1494,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     break;
                 }
                 const auto cmd_address = reinterpret_cast<const void*>(header);
-                const auto* prepared = draw_prep ? draw_prep->NextDraw() : nullptr;
+                const auto* prepared = [&] {
+                    BB_ASECTION(ADrawPrep);
+                    return draw_prep ? draw_prep->NextDraw() : nullptr;
+                }();
                 rasterizer->ScopeMarker("gfx:{}:DrawIndex2", fmt::make_format_args(cmd_address),
                                         [&] { rasterizer->Draw(true, 0, prepared); });
                 break;
@@ -1499,7 +1512,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     break;
                 }
                 const auto cmd_address = reinterpret_cast<const void*>(header);
-                const auto* prepared = draw_prep ? draw_prep->NextDraw() : nullptr;
+                const auto* prepared = [&] {
+                    BB_ASECTION(ADrawPrep);
+                    return draw_prep ? draw_prep->NextDraw() : nullptr;
+                }();
                 rasterizer->ScopeMarker(
                     "gfx:{}:DrawIndexOffset2", fmt::make_format_args(cmd_address),
                     [&] { rasterizer->Draw(true, draw_index_off->index_offset, prepared); });
@@ -1514,7 +1530,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     break;
                 }
                 const auto cmd_address = reinterpret_cast<const void*>(header);
-                const auto* prepared = draw_prep ? draw_prep->NextDraw() : nullptr;
+                const auto* prepared = [&] {
+                    BB_ASECTION(ADrawPrep);
+                    return draw_prep ? draw_prep->NextDraw() : nullptr;
+                }();
                 rasterizer->ScopeMarker("gfx:{}:DrawIndexAuto", fmt::make_format_args(cmd_address),
                                         [&] { rasterizer->Draw(false, 0, prepared); });
                 break;

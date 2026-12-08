@@ -65,8 +65,44 @@ struct Scope {
     Id id;
     std::uint64_t start;
 };
+
+/// NHL 19 (BB_SECTIONS=1): the same for the GPU command thread (stage A: decoding PM4, the
+/// register file, pipeline selection, the hand-over to stage B), printed per draw.
+enum AId : std::uint32_t {
+    ARegisters,  ///< ApplyGraphicsRegisterPacket (every packet)
+    ACommands,   ///< ProcessCommands at the top of every packet
+    ADraw,       ///< Rasterizer::Draw on stage A (the next three are inside it)
+    APipeline,   ///< pipeline selection (PipelineCache::GetGraphicsPipeline)
+    APostDraw,   ///< the hand-over to stage B (PostDraw)
+    ADrawPrep,   ///< the draw preparation workers' result (NextDraw)
+    APostRing,   ///< hand-over: constants copied into the ring (CollectRingBindings)
+    APostReads,  ///< hand-over: vertex V#s read, pending reads noted (vertex and index data)
+    APostBegin,  ///< hand-over: space in the pipe (waits while stage B is a full pipe behind)
+    ACmdDrain,   ///< commands: waiting for stage B to run dry before a command
+    ACmdRun,     ///< commands: running them (readbacks for faulting guest threads, etc.)
+    ACount,
+};
+inline constexpr const char* ANames[ACount] = {
+    "registers", "commands", "draw", "pipeline select", "hand-over", "prepared draw",
+    "(hand-over: constants", "vertex/index reads", "pipe space)", "(commands: drain", "run)",
+};
+inline std::array<std::atomic<std::uint64_t>, ACount> a_cycles{};
+/// Set on the GPU command thread (Liverpool::ProcessGraphics).
+inline thread_local bool decoding_thread = false;
+
+struct AScope {
+    explicit AScope(AId id_) : id{id_}, start{Enabled() && decoding_thread ? __rdtsc() : 0} {}
+    ~AScope() {
+        if (start) {
+            a_cycles[id].fetch_add(__rdtsc() - start, std::memory_order_relaxed);
+        }
+    }
+    AId id;
+    std::uint64_t start;
+};
 } // namespace BbSections
 
 #define BB_SECTION_JOIN2(a, b) a##b
 #define BB_SECTION_JOIN(a, b) BB_SECTION_JOIN2(a, b)
 #define BB_SECTION(id) BbSections::Scope BB_SECTION_JOIN(bb_section_scope_, __LINE__){BbSections::id}
+#define BB_ASECTION(id) BbSections::AScope BB_SECTION_JOIN(bb_asection_scope_, __LINE__){BbSections::id}
