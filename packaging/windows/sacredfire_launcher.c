@@ -143,7 +143,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_ONLINE_PROFILE", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
-    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU",
+    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU", L"BB_READ_STEP",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -1098,6 +1098,10 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
      * for 30 in matches) at the real 60 Hz: UFC 3's 480 Hz virtual vblank is not NHL 19's timing. */
     game_env(L"BB_WRITE_WINDOW", L"0"); game_env(L"BB_WRITE_STEP", L"1");
     game_env(L"BB_COPY_BESIDE_GPU", L"1");
+    /* NHL 19: the game's fence checks read labels on pages the GPU also writes; each waited for
+     * the GPU and a readback (4-8 ms, ~50 a second). Single-stepped when they read none of the
+     * GPU's bytes (BB_READ_STEP; 2026-12-08: 0.01 ms each, 30 readback waits/s left of 80). */
+    game_env(L"BB_READ_STEP", L"1");
     game_env(L"BB_FLIP_RATE", L"0"); game_env(L"BB_VBLANK_HZ", L"60");
     game_env(L"BB_Z16S8_AS_D16", L"1");
     /* Pre-upload restores blood and sweat on hits (UFC-49); validated on Windows together with

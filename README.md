@@ -258,6 +258,7 @@ putting it in front of the command, for example `BB_FLIP_RATE=-1 bash scripts/ru
 | `BB_WRITE_WINDOW` | 0 | UFC 3's write windows. On, the players' jerseys shake |
 | `BB_WRITE_STEP` | 1 | A game store beside a few GPU bytes (up to 256 on the page) runs with the page open for one instruction instead of waiting for a readback |
 | `BB_COPY_BESIDE_GPU` | 1 | The game's `memcpy`/`memset`/`memmove` onto GPU-written pages that leave the GPU's bytes alone are done without a write fault (no wait for the GPU) |
+| `BB_READ_STEP` | 1 | A game read on a GPU-written page that reads none of the GPU's bytes (the game's fence checks) runs with the page readable for one instruction instead of waiting for the GPU and a readback |
 | `BB_FAULT_STATS` | 1 | Every 5 s while faults happen: AMD-only instruction traps and GPU write faults per second and their cost, the busiest game addresses, and where a write fault's time goes. 0 turns it off |
 | `BB_PREUPLOAD` | 1 | Background upload of rewritten memory to the GPU |
 | `BB_FLIP_RATE` | 0 | 0: 60 FPS throughout. `-1`: the game's own choice (30 FPS in matches, as on a PS4) |

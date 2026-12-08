@@ -81,6 +81,9 @@ if [[ $profile == nhl19 || $profile == ufc3 ]]; then
         # models without the linear readbacks above.
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
         export BB_COPY_BESIDE_GPU=${BB_COPY_BESIDE_GPU:-1}
+        # Reads beside GPU data (the game's fence labels share pages with GPU-written bytes) run
+        # single-stepped instead of waiting for the GPU's work and a readback (BB_READ_STEP).
+        export BB_READ_STEP=${BB_READ_STEP:-1}
     else
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-1} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
     fi

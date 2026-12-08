@@ -833,9 +833,11 @@ static int sse4a_address(CONTEXT *c, const unsigned char *p, unsigned rex, uint6
  * tracking's write faults each go through Windows' exception dispatch, which costs far more than
  * the handler itself. Every 5 s the thread that takes a fault prints how many there were, the
  * time spent in the handlers, an estimate with Windows' share (from a calibration at start-up:
- * a run of deliberate SSE4a traps, on CPUs without SSE4a) and the busiest guest addresses. */
+ * a run of deliberate SSE4a traps, on CPUs without SSE4a) and the busiest guest addresses; for GPU
+ * faults also the slowest ones (handler time per guest address: the faults that waited for a
+ * readback), marked read or write. */
 enum { FAULT_SITES = 128, FAULT_TOP = 5 };
-typedef struct { volatile LONG64 key; volatile LONG count; const char *name; } FaultSite;
+typedef struct { volatile LONG64 key, ticks; volatile LONG count; const char *name; } FaultSite;
 typedef struct { volatile LONG64 count, ticks, host; FaultSite sites[FAULT_SITES]; } FaultKind;
 static FaultKind fault_sse4a, fault_gpu;
 static int fault_stats = -1;
@@ -853,7 +855,7 @@ static int fault_stats_on(void) {
 static int fault_in_calibration(uintptr_t rip) {
     return fault_calibration_page && rip - (uintptr_t)fault_calibration_page < 64;
 }
-static void fault_site(FaultKind *kind, uintptr_t rip, const char *name) {
+static void fault_site(FaultKind *kind, uintptr_t rip, const char *name, int64_t ticks) {
     if (!guest_image || rip - (uintptr_t)guest_image >= guest_image_size) { InterlockedIncrement64(&kind->host); return; }
     const LONG64 key = (LONG64)(rip - (uintptr_t)guest_image) + 1;
     unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 57) & (FAULT_SITES - 1);
@@ -861,7 +863,11 @@ static void fault_site(FaultKind *kind, uintptr_t rip, const char *name) {
         FaultSite *site = &kind->sites[h];
         LONG64 seen = site->key;
         if (!seen) seen = InterlockedCompareExchange64(&site->key, key, 0);
-        if (!seen || seen == key) { site->name = name; InterlockedIncrement(&site->count); return; }
+        if (!seen || seen == key) {
+            site->name = name; InterlockedIncrement(&site->count);
+            if (ticks) InterlockedAdd64(&site->ticks, ticks);
+            return;
+        }
     }
 }
 static void fault_top(const char *label, FaultKind *kind, double seconds) {
@@ -882,6 +888,28 @@ static void fault_top(const char *label, FaultKind *kind, double seconds) {
     if (kind->host && n < (int)sizeof line) n += snprintf(line + n, sizeof line - n, " (from runtime code %.0f/s)", kind->host / seconds);
     fprintf(stderr, "%s\n", line);
 }
+/* The FAULT_TOP sites with the most handler time; only sites over 1 ms/s. */
+static void fault_slowest(const char *label, FaultKind *kind, double seconds) {
+    FaultSite top[FAULT_TOP]; int used = 0;
+    const LONG64 floor = (LONG64)(fault_frequency.QuadPart * seconds / 1000.0);
+    for (int i = 0; i < FAULT_SITES; ++i) {
+        FaultSite s = kind->sites[i];
+        if (!s.key || !s.count || s.ticks < floor) continue;
+        int at = used < FAULT_TOP ? used++ : FAULT_TOP;
+        if (at == FAULT_TOP) { if (s.ticks <= top[FAULT_TOP - 1].ticks) continue; at = FAULT_TOP - 1; }
+        while (at > 0 && top[at - 1].ticks < s.ticks) { top[at] = top[at - 1]; --at; }
+        top[at] = s;
+    }
+    if (!used) return;
+    char line[640]; int n = snprintf(line, sizeof line, "  slowest %s:", label);
+    for (int i = 0; i < used && n < (int)sizeof line; ++i) {
+        const double ms = top[i].ticks * 1000.0 / (double)fault_frequency.QuadPart;
+        n += snprintf(line + n, sizeof line - n, " +0x%llx%s%s %.1f ms/s (%.0f/s, %.2f ms each)",
+                      (unsigned long long)(top[i].key - 1), top[i].name ? " " : "", top[i].name ? top[i].name : "",
+                      ms / seconds, top[i].count / seconds, ms / top[i].count);
+    }
+    fprintf(stderr, "%s\n", line);
+}
 static void fault_part(char *out, size_t size, const char *label, FaultKind *kind, double seconds) {
     const double per_second = kind->count / seconds;
     const double handler_ms = kind->ticks * 1000.0 / (double)fault_frequency.QuadPart / seconds;
@@ -893,7 +921,7 @@ static void fault_part(char *out, size_t size, const char *label, FaultKind *kin
 }
 static void fault_reset(FaultKind *kind) {
     kind->count = kind->ticks = kind->host = 0;
-    for (int i = 0; i < FAULT_SITES; ++i) { kind->sites[i].count = 0; kind->sites[i].key = 0; }
+    for (int i = 0; i < FAULT_SITES; ++i) { kind->sites[i].count = 0; kind->sites[i].ticks = 0; kind->sites[i].key = 0; }
 }
 static void fault_report_maybe(int64_t now) {
     const LONG64 start = fault_window_start;
@@ -906,7 +934,7 @@ static void fault_report_maybe(int64_t now) {
     if (fault_gpu.count) fault_part(b, sizeof b, "GPU write faults", &fault_gpu, seconds);
     fprintf(stderr, "Faults (%.0f s): %s%s%s\n", seconds, a, a[0] && b[0] ? "; " : "", b);
     if (fault_sse4a.count) fault_top("SSE4a", &fault_sse4a, seconds);
-    if (fault_gpu.count) fault_top("GPU write", &fault_gpu, seconds);
+    if (fault_gpu.count) { fault_top("GPU write", &fault_gpu, seconds); fault_slowest("GPU fault", &fault_gpu, seconds); }
     fault_reset(&fault_sse4a); fault_reset(&fault_gpu);
 }
 /* Runs deliberate SSE4a traps (extrq xmm0, 0, 0; ret) and times them: the round trip minus the
@@ -981,7 +1009,7 @@ static int sse4a_emulate(CONTEXT *c) {
         return 0;
     }
     if (fault_in_calibration(c->Rip)) { InterlockedIncrement(&fault_calibration_traps); c->Rip += i; return 1; }
-    if (fault_stats_on()) fault_site(&fault_sse4a, (uintptr_t)c->Rip, name);
+    if (fault_stats_on()) fault_site(&fault_sse4a, (uintptr_t)c->Rip, name, 0);
     static int log = -1;
     static volatile long total;
     if (log < 0) { const char *e = getenv("BB_SSE4A_LOG"); log = e && e[0] == '1'; }
@@ -1023,7 +1051,8 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                 const int64_t end = fault_now();
                 InterlockedAdd64(&fault_gpu.ticks, end - start);
                 InterlockedIncrement64(&fault_gpu.count);
-                fault_site(&fault_gpu, (uintptr_t)info->ContextRecord->Rip, NULL);
+                fault_site(&fault_gpu, (uintptr_t)info->ContextRecord->Rip,
+                           record->ExceptionInformation[0] == 0 ? "read" : NULL, end - start);
                 fault_report_maybe(end);
             }
             return EXCEPTION_CONTINUE_EXECUTION;

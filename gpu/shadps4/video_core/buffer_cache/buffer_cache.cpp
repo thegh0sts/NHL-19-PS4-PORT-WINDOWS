@@ -2991,6 +2991,16 @@ void BufferCache::Maintain() {
                         (unsigned long long)beside_over,
                         (unsigned long long)beside_failed.exchange(0));
         }
+        // NHL 19 (BB_READ_STEP): read faults beside GPU bytes run without a readback.
+        if (PageManager::ReadStepEnabled()) {
+            u64 stepped, over_gpu, undecoded;
+            PageManager::TakeReadStepCounts(stepped, over_gpu, undecoded);
+            if (stepped || over_gpu || undecoded) {
+                std::printf("Reads beside GPU data (5 s): %.1f/s stepped without a readback, "
+                            "%.1f/s over GPU bytes (readback), %.1f/s not decoded (readback)\n",
+                            stepped / 5.0, over_gpu / 5.0, undecoded / 5.0);
+            }
+        }
         const u64 faults = stepped_write_faults.exchange(0, std::memory_order_relaxed);
         // bbport (ufc3): count exact ranges that avoided the conservative GPU margin.
         const u64 near_copies = exact_near_copies.exchange(0);

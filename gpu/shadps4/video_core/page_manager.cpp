@@ -396,9 +396,12 @@ struct StepSlot {
     std::atomic<u64> tid{0};
     u32 count = 0;
     VAddr pages[2]{};
+    bool read_only[2]{}; ///< NHL 19 (BB_READ_STEP): opened for a read, nothing to compare
     std::array<u8, TRACKER_BYTES_PER_PAGE> before[2];
 };
 std::array<StepSlot, 64> step_slots;
+/// NHL 19 (BB_READ_STEP): read faults stepped, over GPU bytes (readback), not decodable.
+std::atomic<u64> read_steps{0}, read_step_over_gpu{0}, read_step_undecoded{0};
 
 // ufc3 (BB_WRITE_WINDOW): open pages and their contents when opened.
 struct WriteWindow {
@@ -577,6 +580,64 @@ void DecodeGuestStore(void* context, u64 rip, VAddr fault) {
     }
     store_begin = address;
     store_end = address + bytes;
+}
+
+// NHL 19 (BB_READ_STEP): [begin, end) the faulting guest instruction reads, when it is one plain
+// read (one explicit memory source of at most 32 bytes and no memory written: no REP string,
+// stack, gather or read-modify-write), with its address computed from the registers.
+bool DecodeGuestRead(void* context, u64 rip, VAddr fault, VAddr& begin, VAddr& end) {
+    static const ZydisDecoder decoder = [] {
+        ZydisDecoder d;
+        ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        return d;
+    }();
+    ZydisDecodedInstruction inst;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, reinterpret_cast<const void*>(rip),
+                                             std::min<u64>(15, GuestImageEnd - rip), &inst, ops)) ||
+        (inst.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE | ZYDIS_ATTRIB_HAS_REPNE)) ||
+        inst.address_width != 64) {
+        return false;
+    }
+    const ZydisDecodedOperand* load = nullptr;
+    for (u8 i = 0; i < inst.operand_count; ++i) {
+        const auto& op = ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY) {
+            continue;
+        }
+        if (op.mem.type == ZYDIS_MEMOP_TYPE_AGEN) {
+            continue; // lea: no access
+        }
+        if ((op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) || op.mem.type != ZYDIS_MEMOP_TYPE_MEM ||
+            op.visibility != ZYDIS_OPERAND_VISIBILITY_EXPLICIT || load) {
+            return false;
+        }
+        load = &op;
+    }
+    if (!load || !(load->actions & ZYDIS_OPERAND_ACTION_MASK_READ) ||
+        load->mem.segment == ZYDIS_REGISTER_FS || load->mem.segment == ZYDIS_REGISTER_GS) {
+        return false;
+    }
+    const u64 bytes = load->size / 8;
+    if (bytes == 0 || bytes > 32) {
+        return false;
+    }
+    u64 base = 0, index = 0;
+    if (load->mem.base == ZYDIS_REGISTER_RIP) {
+        base = rip + inst.length;
+    } else if (!GprValue(context, load->mem.base, base)) {
+        return false;
+    }
+    if (!GprValue(context, load->mem.index, index)) {
+        return false;
+    }
+    const VAddr address = base + index * load->mem.scale + u64(load->mem.disp.value);
+    if (fault < address || fault - address >= bytes) {
+        return false;
+    }
+    begin = address;
+    end = address + bytes;
+    return true;
 }
 
 // UFC-61: bounded, opt-in reports of stores whose destination we cannot establish.
@@ -1146,6 +1207,27 @@ struct PageManager::Impl {
             current_fault_rip = 0;
             return handled;
         } else {
+            // NHL 19 (BB_READ_STEP): a guest read beside the GPU's bytes on its page (the game's
+            // fence labels, written by the CPU, share pages with GPU-written data) runs with the
+            // page readable for that one instruction: no readback, no wait for the GPU's work.
+            if (PageManager::ReadStepEnabled() && !is_gpu_thread) {
+                const u64 guest_rip = Common::GetFaultRegister(context, Common::FaultRegister::Rip);
+                VAddr begin = 0, end = 0;
+                if (guest_rip >= GuestImage && guest_rip < GuestImageEnd &&
+                    DecodeGuestRead(context, guest_rip, addr, begin, end)) {
+                    // Whole words, as the GPU ranges and CopyBesideGpu.
+                    begin &= ~VAddr(3);
+                    end = (end + 3) & ~VAddr(3);
+                    if (!rasterizer->GpuModifiedRangesIn(begin, end - begin).empty()) {
+                        read_step_over_gpu.fetch_add(1, std::memory_order_relaxed);
+                    } else if (ArmStep(context, addr, true)) {
+                        read_steps.fetch_add(1, std::memory_order_relaxed);
+                        return true;
+                    }
+                } else {
+                    read_step_undecoded.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
             BbStats::read_faults.fetch_add(1, std::memory_order_relaxed);
             BbStats::Timer timer{BbStats::t_read_faults};
             const auto start = std::chrono::steady_clock::now();
@@ -1210,7 +1292,8 @@ struct PageManager::Impl {
         return nullptr;
     }
 
-    static bool ArmStep(void* context, VAddr addr) {
+    /// read_only (BB_READ_STEP): the page opens for reads only and nothing is compared after.
+    static bool ArmStep(void* context, VAddr addr, bool read_only = false) {
         if (!self) {
             return false;
         }
@@ -1219,20 +1302,30 @@ struct PageManager::Impl {
         if (!slot) {
             return false;
         }
-        bool open = false;
+        int open = -1;
         for (u32 i = 0; i < slot->count; ++i) {
-            open |= slot->pages[i] == page;
+            if (slot->pages[i] == page) {
+                open = int(i);
+            }
         }
-        if (!open) {
+        if (open < 0) {
             if (slot->count >= 2) {
                 return false;
             }
-            runtime_memory_read_backing(page, slot->before[slot->count].data(), PM_PAGE_SIZE);
+            if (!read_only) {
+                runtime_memory_read_backing(page, slot->before[slot->count].data(), PM_PAGE_SIZE);
+            }
+            slot->read_only[slot->count] = read_only;
+            open = int(slot->count);
             slot->pages[slot->count++] = page;
+        } else if (slot->read_only[open] && !read_only) {
+            return false; // ufc3: opened for a read; a write of the same step takes the readback
         }
         // UFC-48: also when the page is open already: a second fault there means it was
         // protected again meanwhile (the GPU thread's watchers), and the step would never end.
-        self->Protect(page, PM_PAGE_SIZE, Core::MemoryPermission::ReadWrite);
+        self->Protect(page, PM_PAGE_SIZE,
+                      slot->read_only[open] ? Core::MemoryPermission::Read
+                                            : Core::MemoryPermission::ReadWrite);
         Common::SetTrapFlag(context, true);
         return true;
     }
@@ -1503,20 +1596,23 @@ struct PageManager::Impl {
         std::array<u8, TRACKER_BYTES_PER_PAGE> after;
         for (u32 i = 0; i < slot->count; ++i) {
             const VAddr page = slot->pages[i];
-            runtime_memory_read_backing(page, after.data(), PM_PAGE_SIZE);
             const auto& before = slot->before[i];
-            for (u64 at = 0; at < PM_PAGE_SIZE;) {
-                if (std::memcmp(after.data() + at, before.data() + at, 4) == 0) {
-                    at += 4;
-                    continue;
+            if (!slot->read_only[i]) {
+                runtime_memory_read_backing(page, after.data(), PM_PAGE_SIZE);
+                for (u64 at = 0; at < PM_PAGE_SIZE;) {
+                    if (std::memcmp(after.data() + at, before.data() + at, 4) == 0) {
+                        at += 4;
+                        continue;
+                    }
+                    u64 end = at + 4;
+                    while (end < PM_PAGE_SIZE && std::memcmp(after.data() + end, before.data() + end, 4) != 0) {
+                        end += 4;
+                    }
+                    rasterizer->NoteSteppedWrite(page + at, std::vector<u8>(after.data() + at, after.data() + end));
+                    at = end;
                 }
-                u64 end = at + 4;
-                while (end < PM_PAGE_SIZE && std::memcmp(after.data() + end, before.data() + end, 4) != 0) {
-                    end += 4;
-                }
-                rasterizer->NoteSteppedWrite(page + at, std::vector<u8>(after.data() + at, after.data() + end));
-                at = end;
             }
+            slot->read_only[i] = false;
             const size_t page_index = page >> PM_PAGE_BITS;
             std::scoped_lock lk{self->locks[page_index / PAGES_PER_LOCK]};
             self->Protect(page, PM_PAGE_SIZE, self->PagePerms(page_index));
@@ -1926,6 +2022,25 @@ struct SignalImpl : public PageManager::Impl {
 
 bool PageManager::OnStepTrap(void* context) {
     return Impl::OnStepTrap(context);
+}
+
+bool PageManager::ReadStepEnabled() {
+    static const bool enabled = [] {
+        const char* env = std::getenv("BB_READ_STEP");
+        const bool on = env && env[0] == '1';
+        if (on) {
+            std::printf("GPU: guest reads beside GPU data on their page run single-stepped, "
+                        "without a readback (BB_READ_STEP)\n");
+        }
+        return on;
+    }();
+    return enabled;
+}
+
+void PageManager::TakeReadStepCounts(u64& stepped, u64& over_gpu, u64& undecoded) {
+    stepped = read_steps.exchange(0, std::memory_order_relaxed);
+    over_gpu = read_step_over_gpu.exchange(0, std::memory_order_relaxed);
+    undecoded = read_step_undecoded.exchange(0, std::memory_order_relaxed);
 }
 
 ReadFaultDownload* PageManager::CurrentReadFaultDownload() {
