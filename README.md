@@ -308,6 +308,15 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.4.0 (2026-12-08)
+
+- Fewer stalls in matches: copies and small writes beside GPU data no longer wait for the GPU
+  (matches hold 60 FPS on the test PC)
+- Faster pre-games and goal replays: a fix for a shader-constant buffer that could stay full for
+  the rest of a match, reuse of unchanged constants, GPU waits moved off the thread that feeds
+  the GPU
+- New log statistics for memory faults and GPU waits (`BB_FRAME_STATS=1`, `BB_SECTIONS=1`)
+
 ### v0.3.3 (2026-12-07)
 
 - New launcher: tabs, two-column pages, ◀ ▶ selectors and switches, light and dark themes (the

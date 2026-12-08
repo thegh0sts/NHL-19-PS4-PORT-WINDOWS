@@ -75,7 +75,9 @@ echo "Game profile: $BB_GAME_PROFILE ($title $app_version), modules: $modules"
 #    at that address, so the game finds no EA servers and plays offline. Empty turns it off.
 #  - precise readbacks (2) with linear readbacks: the players render black without the linear
 #    ones, bearded faces leave a streak with 1. Write twins off (they deadlock against them).
-#  - write windows and stepped writes off (the jerseys shake), pre-upload on (main menu tiles).
+#  - write windows off (the jerseys shake); stepped writes on (they only touch pages with a few GPU
+#    bytes) and libc copies beside GPU data without a fault (BB_COPY_BESIDE_GPU), as on Windows
+#    since v0.4.0; pre-upload on (main menu tiles).
 #  - 60 FPS throughout at a 60 Hz vblank (BB_FLIP_RATE=-1: the game's own 30 in matches).
 #  - its own intro videos; command-buffer copies left to the runtime's default (as on Windows).
 if [[ $BB_GAME_PROFILE == nhl19 ]]; then
@@ -84,7 +86,8 @@ if [[ $BB_GAME_PROFILE == nhl19 ]]; then
     [[ ${BB_ONLINE_PROFILE:-} == overtime ]] && export BB_ONLINE_SERVER=${BB_OVERTIME_HOST:-ot.puckpeak.com}
     [[ -n ${BB_ONLINE_SERVER+set} ]] || export BB_ONLINE_SERVER=127.0.0.1
     export BB_READBACKS=${BB_READBACKS:-2} BB_READBACK_LINEAR=${BB_READBACK_LINEAR:-1} BB_GPU_WRITE_TWINS=${BB_GPU_WRITE_TWINS:-0}
-    export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_WRITE_STEP=${BB_WRITE_STEP:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1}
+    export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_WRITE_STEP=${BB_WRITE_STEP:-1} BB_PREUPLOAD=${BB_PREUPLOAD:-1}
+    export BB_COPY_BESIDE_GPU=${BB_COPY_BESIDE_GPU:-1}
     export BB_FLIP_RATE=${BB_FLIP_RATE:-0} BB_VBLANK_HZ=${BB_VBLANK_HZ:-60} BB_Z16S8_AS_D16=${BB_Z16S8_AS_D16:-1}
     export BB_SKIP_MOVIES=${BB_SKIP_MOVIES:-0}
     echo "NHL 19: readbacks $BB_READBACKS (linear $BB_READBACK_LINEAR), write windows $BB_WRITE_WINDOW, pre-upload $BB_PREUPLOAD, flip rate $BB_FLIP_RATE, online server ${BB_ONLINE_SERVER:-none}"
