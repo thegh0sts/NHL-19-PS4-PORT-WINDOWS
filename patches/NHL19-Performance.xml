@@ -24,4 +24,37 @@
             Value="488B7DC04889DE89C2E8B1EB0502EB149090909090909090909090909090909090909090"/>
     </PatchList>
   </Metadata>
+  <!-- 0x26ca700 (a leaf that packs four floats into halves) runs four SSE4a insertq, which Intel CPUs
+       lack: each one traps and the port emulates it (sse4a_emulate, ~1.2 us a trap on a 4080 Super PC,
+       usually ~11k a second, bursts to ~126k). Each becomes a jmp to a cave in the text padding
+       (0x56ebf80..0x56ebfc1, free beside the cross-vendor caves) that does the same with SSE4.1/AVX:
+         insertq $16,$16,src,dst  ->  vpslldq $2,src,src; vpblendw $2,src,dst,dst; jmp back
+       (dst word 1 = src word 0; the rest of dst as before, as the emulator leaves it). src is not read
+       again before it is written (xmm6 at 0x26ca761, xmm7 at 0x26ca78e, xmm5 at 0x26ca7aa, xmm8
+       never), so shifting it in place is safe. The function uses no ymm registers.
+         0x26ca75b insertq xmm0<-xmm6  -> 0x56ebf80
+         0x26ca76f insertq xmm1<-xmm7  -> 0x56ebf90
+         0x26ca77f insertq xmm6<-xmm5  -> 0x56ebfa0
+         0x26ca7a3 insertq xmm7<-xmm8  -> 0x56ebfb0 (17 bytes)
+       Relocate="false": the jumps are relative, so the patch only goes where the signatures match. -->
+  <Metadata Name="SSE4a insertq without traps (half packing)" AppVer="01.60" AppElf="eboot.bin" isEnabled="true">
+    <PatchList>
+      <Line Type="bytes" Address="0x2ACA75B" Relocate="false"
+            Signature="F2 0F 78 C6 10 10 C4 E3 79 1D D6 03"
+            Value="E92018020390"/>
+      <Line Type="bytes" Address="0x2ACA76F" Relocate="false"
+            Signature="F2 0F 78 CF 10 10 C4 E2 79 34 C9 C4"
+            Value="E91C18020390"/>
+      <Line Type="bytes" Address="0x2ACA77F" Relocate="false"
+            Signature="F2 0F 78 F5 10 10 C5 F1 73 F1 10 C5"
+            Value="E91C18020390"/>
+      <Line Type="bytes" Address="0x2ACA7A3" Relocate="false"
+            Signature="F2 41 0F 78 F8 10 10 C4 E2 79 34 EF C5"
+            Value="E9081802039090"/>
+      <Line Type="bytes" Address="0x5AEBF80" Value="C5C973FE02C4E3790EC602E9D1E7FDFC"/>
+      <Line Type="bytes" Address="0x5AEBF90" Value="C5C173FF02C4E3710ECF02E9D5E7FDFC"/>
+      <Line Type="bytes" Address="0x5AEBFA0" Value="C5D173FD02C4E3490EF502E9D5E7FDFC"/>
+      <Line Type="bytes" Address="0x5AEBFB0" Value="C4C13973F802C4C3410EF802E9E9E7FDFC"/>
+    </PatchList>
+  </Metadata>
 </Patch>
