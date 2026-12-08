@@ -7,8 +7,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
+#include <limits>
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
@@ -41,7 +44,9 @@ public:
         if (at % Capacity + size > Capacity) {
             at += Capacity - at % Capacity; // wrap to the ring start
         }
-        const auto in_use = [&] { return at + size > Capacity && at + size - Capacity > retired; };
+        const auto in_use = [&] {
+            return at + size > Capacity && at + size - Capacity > Limit();
+        };
         if (in_use()) {
             Retire();
             if (in_use()) {
@@ -49,8 +54,37 @@ public:
                 return std::nullopt;
             }
         }
+        last_allocation = at;
         position = at + size;
         return at % Capacity;
+    }
+
+    /// NHL 19 (stage A): where the last Allocate put its bytes, as a ring position (ReuseFloor).
+    [[nodiscard]] u64 LastAllocation() const noexcept {
+        return last_allocation;
+    }
+    /// Stage A: whether bytes written at ring position `at` are still there and will stay for a
+    /// packet built now: no allocation has come near their next lap.
+    [[nodiscard]] bool Holds(u64 at) const noexcept {
+        return position - at < Capacity / 2;
+    }
+    /// Stage A: the packet being built binds the earlier copy at ring position `at` again. Until
+    /// that packet is done on the GPU (EndPacket), nothing is allocated over it: regions retire in
+    /// position order, and a later region's completion would otherwise free this one early.
+    void NoteReuse(u64 at) noexcept {
+        pending_floor = std::min(pending_floor, at);
+    }
+    /// Stage A, once the packet's allocations end at `end` (Position()): its reuse floor holds
+    /// until the ring retires past `end`. Kept as a monotonic queue: the front is the lowest floor.
+    void EndPacket(u64 end) {
+        if (pending_floor == NoFloor) {
+            return;
+        }
+        while (!floors.empty() && floors.back().floor >= pending_floor) {
+            floors.pop_back();
+        }
+        floors.push_back({end, pending_floor});
+        pending_floor = NoFloor;
     }
 
     [[nodiscard]] u8* Data(u64 offset) noexcept {
@@ -87,6 +121,18 @@ public:
     }
 
 private:
+    /// What may be overwritten: below the retired position and below every floor still in use.
+    u64 Limit() {
+        while (!floors.empty() && floors.front().end <= retired) {
+            floors.pop_front();
+        }
+        u64 limit = std::min(retired, pending_floor);
+        if (!floors.empty()) {
+            limit = std::min(limit, floors.front().floor);
+        }
+        return limit;
+    }
+
     /// NHL 19 (BB_SECTIONS): why the ring is full, once every 5 s while it is.
     void ReportFull(u64 at, u64 size) {
         static const bool on = [] {
@@ -151,6 +197,15 @@ private:
     u64 retired = 0;      ///< stage A: the GPU is done with everything before this
     u64 pending_end = 0, pending_tick = 0, last_published = 0; ///< stage B
     std::array<StampEntry, 1024> stamps{};
+    // NHL 19 (stage A): ring copies bound again by later packets (NoteReuse, EndPacket).
+    struct Floor {
+        u64 end;   ///< the reusing packet's allocations end here: done once retired passes it
+        u64 floor; ///< the lowest ring position it binds
+    };
+    static constexpr u64 NoFloor = std::numeric_limits<u64>::max();
+    std::deque<Floor> floors;
+    u64 pending_floor = NoFloor;
+    u64 last_allocation = 0;
     std::chrono::steady_clock::time_point last_report{};
     alignas(64) std::atomic<u64> stamps_head{0}; ///< stage B writes
     alignas(64) std::atomic<u64> stamps_tail{0}; ///< stage A reads

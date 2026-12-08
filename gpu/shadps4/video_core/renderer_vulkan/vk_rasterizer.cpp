@@ -933,31 +933,23 @@ namespace {
 enum RingSkip : u32 { SkipCopied, SkipLarge, SkipGpuModified, SkipPendingWrite, SkipRingFull,
                       SkipHle, SkipKinds };
 std::array<std::atomic<u64>, SkipKinds> ring_skips{};
-// NHL 19 (BB_SECTIONS): how much of what stage A copies into the ring it copied before this frame
-// already (same address and size, and the same bytes): what reusing copies could save.
-std::atomic<u64> ring_copies{0}, ring_copy_bytes{0}, ring_repeats{0}, ring_unchanged{0};
-void NoteRingCopy(VAddr address, u64 size) {
-    thread_local std::unordered_map<u64, u64> last_hash;
-    thread_local u32 frame = ~0u;
-    thread_local std::vector<u8> bytes;
-    if (const u32 now = BbStats::frame_number.load(std::memory_order_relaxed); now != frame) {
-        frame = now;
-        last_hash.clear();
-    }
-    bytes.resize(size);
-    runtime_memory_read_backing(address, bytes.data(), size);
-    const u64 hash = XXH3_64bits(bytes.data(), size);
-    ring_copies.fetch_add(1, std::memory_order_relaxed);
-    ring_copy_bytes.fetch_add(size, std::memory_order_relaxed);
-    const auto [it, fresh] = last_hash.try_emplace(address ^ (size << 44), hash);
-    if (!fresh) {
-        ring_repeats.fetch_add(1, std::memory_order_relaxed);
-        if (it->second == hash) {
-            ring_unchanged.fetch_add(1, std::memory_order_relaxed);
-        }
-        it->second = hash;
-    }
+std::atomic<u64> ring_reused{0};
+// NHL 19 (BB_RING_REUSE=0 turns it off): ~95% of the constant buffers stage A copies into the
+// ring are a buffer it copied earlier in the frame, with the same bytes (pre-game: ~26,000 copies
+// a frame, ~2.2 us a draw on the GPU command thread). The bytes are hashed; an equal earlier copy
+// that is still in the ring is bound again (ConstantRing::NoteReuse keeps it from being
+// overwritten until the packet is done).
+bool RingReuseEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_RING_REUSE");
+        return !(env && env[0] == '0');
+    }();
+    return on;
 }
+struct RingCopy {
+    u64 hash;
+    u64 at; ///< ring position (ConstantRing::LastAllocation)
+};
 constexpr const char* RingSkipNames[SkipKinds] = {"copied", "large", "GPU-written",
                                                   "queued GPU write", "ring full", "HLE"};
 } // namespace
@@ -977,7 +969,30 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
     }
     const u64 alignment = std::max<u64>(instance.StorageMinAlignment(),
                                         instance.UniformMinAlignment());
+    thread_local std::unordered_map<u64, RingCopy> reuse_cache;
+    thread_local std::vector<u8> staged;
     const auto copy = [&](u32 index, const void* source, VAddr address, u64 size) {
+        // Guest bytes: read once, hashed, and bound again where an equal copy is in the ring.
+        const bool reuse = !source && RingReuseEnabled();
+        u64 hash = 0;
+        const u64 key = address ^ (size << 44);
+        if (reuse) {
+            staged.resize(size);
+            runtime_memory_read_backing(address, staged.data(), size);
+            hash = XXH3_64bits(staged.data(), size);
+            if (const auto it = reuse_cache.find(key); it != reuse_cache.end() &&
+                                                       it->second.hash == hash &&
+                                                       constant_ring->Holds(it->second.at)) {
+                constant_ring->NoteReuse(it->second.at);
+                out.push_back({index, static_cast<u32>(size), it->second.at % ConstantRing::Capacity,
+                               address});
+                if (BbSections::Enabled()) {
+                    ring_reused.fetch_add(1, std::memory_order_relaxed);
+                }
+                return true;
+            }
+            source = staged.data();
+        }
         const auto offset = constant_ring->Allocate(size, alignment);
         if (!offset) {
             return false;
@@ -987,11 +1002,14 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
             std::memcpy(dst, source, size);
         } else {
             memory->CopySparseMemory(address, dst, size);
-            if (BbSections::Enabled()) {
-                NoteRingCopy(address, size);
-            }
         }
         constant_ring->Flush(*offset, size);
+        if (reuse) {
+            if (reuse_cache.size() >= 65536) {
+                reuse_cache.clear();
+            }
+            reuse_cache[key] = {hash, constant_ring->LastAllocation()};
+        }
         out.push_back({index, static_cast<u32>(size), *offset, address});
         return true;
     };
@@ -1197,6 +1215,9 @@ void Rasterizer::PostDraw(const Pipeline* pipeline, const PreparedDraw* used_pre
     packet.cb_extent = liverpool->last_cb_extent;
     packet.db_extent = liverpool->last_db_extent;
     packet.ring_end = constant_ring ? constant_ring->Position() : 0;
+    if (constant_ring) {
+        constant_ring->EndPacket(packet.ring_end);
+    }
     packet.num_vsharps = static_cast<u32>(vsharps.size());
     out += sizeof(DrawPacket);
     std::memcpy(out, blocks.data(), num_blocks * sizeof(u16));
@@ -1510,12 +1531,8 @@ void Rasterizer::PrintPipeStats() {
                 std::printf(" %s %.2f", RingSkipNames[k], ring_skips[k].exchange(0) / packets);
             }
         }
-        if (const u64 copies = ring_copies.exchange(0)) {
-            std::printf("; per copy %.0f B, same buffer copied earlier this frame %.0f%%, "
-                        "with the same bytes %.0f%%",
-                        double(ring_copy_bytes.exchange(0)) / copies,
-                        100.0 * ring_repeats.exchange(0) / copies,
-                        100.0 * ring_unchanged.exchange(0) / copies);
+        if (packets > 0) {
+            std::printf(" (of them reused %.2f)", ring_reused.exchange(0) / packets);
         }
         // Racy reads of stage B's counters: diagnostics only.
         std::printf("\n  stage B tasks (us per frame-second, count/s):");
