@@ -188,6 +188,7 @@ static inline void copy_range_clear(void) {
 }
 static ABI void *guest_memset(void *dst, int value, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    if (runtime_memory_copy_beside_gpu(dst, NULL, value, size, 1)) return dst;
     copy_range_set(dst, size);
     memset(dst, value, size);
     copy_range_clear();
@@ -196,6 +197,7 @@ static ABI void *guest_memset(void *dst, int value, size_t size) {
 }
 static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    if (runtime_memory_copy_beside_gpu(dst, src, 0, size, 0)) return dst;
     copy_range_set(dst, size);
     memcpy(dst, src, size);
     copy_range_clear();
@@ -204,6 +206,9 @@ static ABI void *guest_memcpy(void *dst, const void *src, size_t size) {
 }
 static ABI void *guest_memmove(void *dst, const void *src, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed);
+    /* Overlapping moves keep the old way (the copy through the backing view reads the source first). */
+    if (((uintptr_t)src + size <= (uintptr_t)dst || (uintptr_t)dst + size <= (uintptr_t)src) &&
+        runtime_memory_copy_beside_gpu(dst, src, 0, size, 0)) return dst;
     copy_range_set(dst, size);
     memmove(dst, src, size);
     copy_range_clear();

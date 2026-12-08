@@ -28,6 +28,10 @@ void runtime_memory_note_write(uintptr_t address, uint64_t size);
 void runtime_memory_note_cpu_write(uintptr_t address, uint64_t size);
 /* PORTHEON 074f3cd: notify open windows after clearing the guest copy range. */
 void runtime_memory_host_copy_done(uintptr_t address, uint64_t size);
+/* NHL 19 (BB_COPY_BESIDE_GPU): 1 when the GPU side did the copy (fill: memset with value). */
+typedef int (*RuntimeCopyBesideGpu)(uintptr_t dst, const void *src, int value, uint64_t size, int fill);
+void runtime_memory_set_copy_beside_gpu_hook(RuntimeCopyBesideGpu hook);
+int runtime_memory_copy_beside_gpu(void *dst, const void *src, int value, uint64_t size, int fill);
 int runtime_memory_host_copy_enabled(void);
 /* ufc3: the destination of the guest memcpy/memmove/memset running on this thread (0 if none). */
 int runtime_guest_copy_range(uintptr_t *begin, uintptr_t *end);

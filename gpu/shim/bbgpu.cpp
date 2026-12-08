@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "video_core/page_manager.h"
 #include "bbport_write_log.h"
 #include "bbport_gnm_hooks.h"
@@ -58,6 +59,8 @@ int32_t* runtime_errno(void);
 void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate);
 void runtime_memory_set_note_write_hook(RuntimeGpuRange note);
 void runtime_memory_set_cpu_write_hook(RuntimeGpuRange hook);
+void runtime_memory_set_copy_beside_gpu_hook(int (*hook)(uintptr_t dst, const void* src, int value,
+                                                          uint64_t size, int fill));
 }
 
 Frontend::WindowSDL* g_window = nullptr;
@@ -121,6 +124,15 @@ void MemoryManager::SetRasterizer(Vulkan::Rasterizer* rasterizer_) {
     runtime_memory_set_cpu_write_hook([](uintptr_t address, uint64_t size) {
         Memory::Instance()->GetRasterizer()->OnCpuWrite(address, size);
     });
+    // NHL 19 (BB_COPY_BESIDE_GPU=1): libc copies onto GPU-written pages that leave the GPU's
+    // bytes alone, without a write fault (Rasterizer::CopyBesideGpu). Unset: no call per copy.
+    if (const char* env = std::getenv("BB_COPY_BESIDE_GPU"); env && env[0] == '1') {
+        runtime_memory_set_copy_beside_gpu_hook(
+            [](uintptr_t dst, const void* src, int value, uint64_t size, int fill) -> int {
+                auto* rasterizer = Memory::Instance()->GetRasterizer();
+                return rasterizer && rasterizer->CopyBesideGpu(dst, src, value, size, fill != 0);
+            });
+    }
 }
 void MemoryManager::InvalidateMemory(VAddr address, u64 size) {
     if (rasterizer) rasterizer->InvalidateMemory(address, size);

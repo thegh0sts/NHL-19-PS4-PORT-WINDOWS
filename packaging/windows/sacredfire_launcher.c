@@ -143,7 +143,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_ONLINE_PROFILE", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
-    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY",
+    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -1090,10 +1090,14 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
      * coherent (the heap corruption of 0.1.4 is gone). Validated on Windows 2026-10-16 (RTX 3060):
      * Career fight ~47 FPS, blood and sweat, created fighter's skin, second fight and contract
      * without a crash. Their audit (BB_WRITE_WINDOW_DIAG) stays in the test launcher only. */
-    /* NHL 19: write windows and stepped writes send the players' cloth vertices to the GPU while
-     * the game still writes them (the jerseys shake): off. 60 FPS throughout (the game asks for
-     * 30 in matches) at the real 60 Hz: UFC 3's 480 Hz virtual vblank is not NHL 19's timing. */
-    game_env(L"BB_WRITE_WINDOW", L"0"); game_env(L"BB_WRITE_STEP", L"0");
+    /* NHL 19: write windows send the players' cloth vertices to the GPU while the game still
+     * writes them (the jerseys shake): off. Stepped writes alone only touch pages with a few GPU
+     * bytes (labels), not the cloth: on (tested 2026-12-08, no shake), with the libc copies
+     * beside GPU data done without a fault (BB_COPY_BESIDE_GPU): matches went from ~3,700
+     * readbacks per 5 s to a few, 50 FPS to 60 on the test PC. 60 FPS throughout (the game asks
+     * for 30 in matches) at the real 60 Hz: UFC 3's 480 Hz virtual vblank is not NHL 19's timing. */
+    game_env(L"BB_WRITE_WINDOW", L"0"); game_env(L"BB_WRITE_STEP", L"1");
+    game_env(L"BB_COPY_BESIDE_GPU", L"1");
     game_env(L"BB_FLIP_RATE", L"0"); game_env(L"BB_VBLANK_HZ", L"60");
     game_env(L"BB_Z16S8_AS_D16", L"1");
     /* Pre-upload restores blood and sweat on hits (UFC-49); validated on Windows together with

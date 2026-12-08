@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NHL 19 (CUSA11126 v1.60) performance patches for the native port (our own).
+  Addresses are eboot vaddr + 0x400000 (shadPS4 format). Off with patches.json "disabled".
+-->
+<Patch>
+  <TitleID>
+    <ID>CUSA11126</ID>
+  </TitleID>
+  <!-- 0x29cf540 maps a GPU buffer (0x28d6670, write-discard) and copies count * 48 bytes into it
+       with its own 16-byte loop (0x29cf5a1-0x29cf5c4). The mapped buffer shares its first page
+       with data the GPU wrote: the loop's first store faulted and waited for the GPU and a readback
+       (~120 a second in matches, the last 50 FPS stretch on a 4080 Super, 2026-12-08). The loop
+       becomes a call to the game's memcpy (its import at 0x4a2e160), which the port does without
+       a fault beside GPU data (BB_COPY_BESIDE_GPU). Same bytes copied; the registers the loop
+       left behind are not read after it.
+         mov rdi,[rbp-0x40]; mov rsi,rbx; mov edx,eax; call 0x4a2e160; jmp 0x29cf5c5; nop x20
+       Relocate="false": the call is relative, so the patch only goes where the signature matches
+       at its address. -->
+  <Metadata Name="Mapped buffer copy as memcpy" AppVer="01.60" AppElf="eboot.bin" isEnabled="true">
+    <PatchList>
+      <Line Type="bytes" Address="0x2DCF5A1" Relocate="false"
+            Signature="48 8B 45 C0 6B C9 D0 0F 1F 84 00 00 00 00 00 C5 F8 10 03 48 83 C3 10 C5 F8 11 00 48 83 C0 10 83 C1 10 75 EB"
+            Value="488B7DC04889DE89C2E8B1EB0502EB149090909090909090909090909090909090909090"/>
+    </PatchList>
+  </Metadata>
+</Patch>

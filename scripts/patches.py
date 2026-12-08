@@ -8,7 +8,8 @@ A line may carry Signature="41 8b ?? ..." (hex bytes, ?? for any byte) and Signa
 the write goes, from the signature's start). The write goes to Address when the signature matches
 there (the 1.21 build for firmware 5.05); otherwise to the one place in the executable where it
 matches (the 6.72+ build, whose code sits at other addresses). No match, or more than one: the
-patch is skipped whole, with a log line.
+patch is skipped whole, with a log line. Relocate="false": only at Address (code with relative
+calls cannot move); a mismatch there skips the patch.
 
 Patch files: patches/*.xml in the checkout (patches/CrashTeamRacing.xml, from
 illusionyy/PS-Game-Patch) and any folder named with --patches-dir. A patch is applied when the
@@ -136,6 +137,9 @@ def locate(line, offset, elf):
             if start<=vaddr and vaddr-start<size: return pos+vaddr-start
     pos=at(offset-shift)
     if pos is not None and rx.match(elf,pos): return offset
+    if line.get('Relocate','true').lower()=='false':
+        # Code that points elsewhere (a rel32 call): moved, it would jump to the wrong place.
+        raise ValueError(f'patch site for {line.get("Address")} does not match its signature (Relocate="false")')
     hits=[]
     for start,pos,size in loads:
         hits+=[start+m.start()-pos for m in rx.finditer(elf,pos,pos+size)]

@@ -42,6 +42,7 @@ extern "C" int runtime_memory_vma_info(uintptr_t address, int* prot, int* type, 
 extern "C" int runtime_memory_direct_phys(uintptr_t address, uint64_t* phys, uintptr_t* end);
 
 extern "C" void runtime_memory_read_backing(uintptr_t address, void* data, uint64_t size);
+extern "C" int runtime_memory_write_backing(uintptr_t address, const void* data, uint64_t size);
 // bbport (ufc3): a host copy can expose its whole guest destination to the fault handler.
 extern "C" int runtime_guest_copy_range(uintptr_t* begin, uintptr_t* end);
 
@@ -363,6 +364,28 @@ std::mutex keep_gpu_mutex;
 RangeSet keep_gpu_bytes;
 std::atomic<u64> skipped_write_downloads{0};
 
+// NHL 19 (BB_COPY_BESIDE_GPU=1): the game copies into a buffer that shares a 4 KB page with
+// a buffer the GPU writes (skinned/cloth vertices back to back). The copy wrote none of the
+// GPU's bytes but faulted on the shared page, and the fault waited for the GPU and read the
+// neighbour back (~250 us each, 1,000+ a second in matches, on every guest thread). Such a
+// copy now goes through the backing view: no fault. On GPU-written pages its bytes go to VRAM
+// as whole words before the next draw (the stepped-write upload) and the page stays protected
+// for the GPU's bytes; other pages become CPU-modified as after a fault. A copy that writes
+// over GPU bytes still faults and reads them back. Copies over 256 KiB keep the old way.
+bool CopyBesideGpuEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_COPY_BESIDE_GPU");
+        const bool enabled = env && env[0] == '1';
+        std::printf("GPU: copies beside GPU data without a fault %s (BB_COPY_BESIDE_GPU)\n",
+                    enabled ? "on" : "off");
+        return enabled;
+    }();
+    return on;
+}
+constexpr u64 CopyBesideGpuMax = 256_KB;
+std::atomic<u64> beside_copies{0}, beside_bytes{0}, beside_gpu_parts{0}, beside_over_gpu{0},
+    beside_failed{0};
+
 enum class TwinRun { None, Unchanged, Changed };
 
 /// Calls func(start, end, TwinRun) over [begin, end) in order (twins_mutex held).
@@ -637,6 +660,58 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
 }
 
 BufferCache::~BufferCache() = default;
+
+bool BufferCache::CanCopyBesideGpu(VAddr dst, u64 size) {
+    if (!CopyBesideGpuEnabled() || TwinsEnabled() || size == 0 || size > CopyBesideGpuMax ||
+        dst + size < dst || dst + size > (VAddr{1} << MemoryTracker::MAX_CPU_PAGE_BITS)) {
+        return false;
+    }
+    return memory_tracker->IsRegionGpuModified(dst, size);
+}
+
+bool BufferCache::CopyBesideGpu(VAddr dst, const void* src, int value, u64 size, bool fill) {
+    if (!CanCopyBesideGpu(dst, size)) {
+        return false;
+    }
+    // The VRAM side takes whole 4-byte words: the bytes beside the copy in its first and last
+    // word must not be the GPU's either.
+    const VAddr word_begin = Common::AlignDown(dst, 4);
+    const VAddr word_end = Common::AlignUp(dst + size, 4);
+    {
+        std::shared_lock rl{gpu_ranges_mutex};
+        if (gpu_modified_ranges.Intersects(word_begin, word_end - word_begin)) {
+            beside_over_gpu.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
+    // The source is read first, outside the runtime's mapping lock that the backing write takes:
+    // a read fault on it (GPU data) asks the GPU thread for a readback, which may need that lock.
+    thread_local std::vector<u8> bytes;
+    bytes.resize(size);
+    if (fill) {
+        std::memset(bytes.data(), value, size);
+    } else {
+        std::memcpy(bytes.data(), src, size);
+    }
+    if (!runtime_memory_write_backing(dst, bytes.data(), size)) {
+        // Part of it has no backing (not guest memory): the caller copies again, as usual.
+        beside_failed.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    boost::container::small_vector<std::pair<VAddr, VAddr>, 4> gpu_parts;
+    memory_tracker->MarkCpuModifiedBesideGpu(
+        dst, size, [&](VAddr begin, VAddr end) { gpu_parts.emplace_back(begin, end); });
+    for (const auto& [begin, end] : gpu_parts) {
+        const VAddr from = Common::AlignDown(begin, 4), to = Common::AlignUp(end, 4);
+        std::vector<u8> words(to - from);
+        runtime_memory_read_backing(from, words.data(), words.size());
+        NoteSteppedWrite(from, std::move(words), false);
+    }
+    beside_copies.fetch_add(1, std::memory_order_relaxed);
+    beside_bytes.fetch_add(size, std::memory_order_relaxed);
+    beside_gpu_parts.fetch_add(gpu_parts.size(), std::memory_order_relaxed);
+    return true;
+}
 
 void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks, bool* step) {
     memory_tracker->InvalidateRegion(device_addr, size,
@@ -2837,6 +2912,19 @@ void BufferCache::Maintain() {
             std::printf("Buffer downloads (5 s): %llu empty, %llu with payload, %llu bytes\n",
                         (unsigned long long)empty, (unsigned long long)payloads,
                         (unsigned long long)downloaded);
+        }
+        // NHL 19 (BB_COPY_BESIDE_GPU): copies onto GPU-written pages done without a fault.
+        const u64 beside = beside_copies.exchange(0, std::memory_order_relaxed);
+        const u64 beside_over = beside_over_gpu.exchange(0, std::memory_order_relaxed);
+        if (beside || beside_over) {
+            std::printf("Copies beside GPU data (5 s): %llu without a fault (%llu KB, %llu parts on "
+                        "GPU-written pages to VRAM), %llu over GPU bytes (fault), %llu not guest "
+                        "memory\n",
+                        (unsigned long long)beside,
+                        (unsigned long long)(beside_bytes.exchange(0) >> 10),
+                        (unsigned long long)beside_gpu_parts.exchange(0),
+                        (unsigned long long)beside_over,
+                        (unsigned long long)beside_failed.exchange(0));
         }
         const u64 faults = stepped_write_faults.exchange(0, std::memory_order_relaxed);
         // bbport (ufc3): count exact ranges that avoided the conservative GPU margin.

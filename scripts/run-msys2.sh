@@ -73,11 +73,14 @@ if [[ $profile == nhl19 || $profile == ufc3 ]]; then
     fi
     export BB_READBACKS=${BB_READBACKS:-2} BB_READBACK_LINEAR=${BB_READBACK_LINEAR:-1} BB_GPU_WRITE_TWINS=${BB_GPU_WRITE_TWINS:-0}
     if [[ $profile == nhl19 ]]; then
-        # NHL 19: write windows/stepped writes send the players' cloth vertices to the GPU while the
-        # game is still writing them (jerseys shake), so they are off. The background pre-upload stays
-        # on: without it the main menu's mode tiles are missing. Black models without the linear
-        # readbacks above.
-        export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-0}
+        # NHL 19: write windows send the players' cloth vertices to the GPU while the game is still
+        # writing them (jerseys shake), so they are off. Stepped writes alone only touch pages with
+        # a few GPU bytes (labels), not the cloth: on, with libc copies beside GPU data done
+        # without a fault (BB_COPY_BESIDE_GPU; 2026-12-08: no shake, matches 50 -> 60 FPS). The
+        # background pre-upload stays on: without it the main menu's mode tiles are missing. Black
+        # models without the linear readbacks above.
+        export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
+        export BB_COPY_BESIDE_GPU=${BB_COPY_BESIDE_GPU:-1}
     else
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-1} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
     fi

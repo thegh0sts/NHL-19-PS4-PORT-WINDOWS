@@ -829,6 +829,113 @@ static int sse4a_address(CONTEXT *c, const unsigned char *p, unsigned rex, uint6
     *out = address;
     return used;
 }
+/* Fault statistics (BB_FAULT_STATS=0 turns them off). The SSE4a traps above and the GPU page
+ * tracking's write faults each go through Windows' exception dispatch, which costs far more than
+ * the handler itself. Every 5 s the thread that takes a fault prints how many there were, the
+ * time spent in the handlers, an estimate with Windows' share (from a calibration at start-up:
+ * a run of deliberate SSE4a traps, on CPUs without SSE4a) and the busiest guest addresses. */
+enum { FAULT_SITES = 128, FAULT_TOP = 5 };
+typedef struct { volatile LONG64 key; volatile LONG count; const char *name; } FaultSite;
+typedef struct { volatile LONG64 count, ticks, host; FaultSite sites[FAULT_SITES]; } FaultKind;
+static FaultKind fault_sse4a, fault_gpu;
+static int fault_stats = -1;
+static LARGE_INTEGER fault_frequency;
+static volatile LONG64 fault_window_start;
+static double fault_dispatch_ns = -1;  /* Windows' share of one trap; -1: not measured */
+static unsigned char *fault_calibration_page;
+static volatile LONG fault_calibration_traps;
+static int fault_calibration_running;
+static int64_t fault_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static int fault_stats_on(void) {
+    if (fault_stats < 0) { const char *e = getenv("BB_FAULT_STATS"); fault_stats = !(e && e[0] == '0'); }
+    return fault_stats;
+}
+static int fault_in_calibration(uintptr_t rip) {
+    return fault_calibration_page && rip - (uintptr_t)fault_calibration_page < 64;
+}
+static void fault_site(FaultKind *kind, uintptr_t rip, const char *name) {
+    if (!guest_image || rip - (uintptr_t)guest_image >= guest_image_size) { InterlockedIncrement64(&kind->host); return; }
+    const LONG64 key = (LONG64)(rip - (uintptr_t)guest_image) + 1;
+    unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 57) & (FAULT_SITES - 1);
+    for (unsigned n = 0; n < FAULT_SITES; ++n, h = (h + 1) & (FAULT_SITES - 1)) {
+        FaultSite *site = &kind->sites[h];
+        LONG64 seen = site->key;
+        if (!seen) seen = InterlockedCompareExchange64(&site->key, key, 0);
+        if (!seen || seen == key) { site->name = name; InterlockedIncrement(&site->count); return; }
+    }
+}
+static void fault_top(const char *label, FaultKind *kind, double seconds) {
+    FaultSite top[FAULT_TOP]; int used = 0;
+    for (int i = 0; i < FAULT_SITES; ++i) {
+        FaultSite s = kind->sites[i];
+        if (!s.key || !s.count) continue;
+        int at = used < FAULT_TOP ? used++ : FAULT_TOP;
+        if (at == FAULT_TOP) { if (s.count <= top[FAULT_TOP - 1].count) continue; at = FAULT_TOP - 1; }
+        while (at > 0 && top[at - 1].count < s.count) { top[at] = top[at - 1]; --at; }
+        top[at] = s;
+    }
+    if (!used && !kind->host) return;
+    char line[512]; int n = snprintf(line, sizeof line, "  busiest %s:", label);
+    for (int i = 0; i < used && n < (int)sizeof line; ++i)
+        n += snprintf(line + n, sizeof line - n, " +0x%llx%s%s %.0f/s", (unsigned long long)(top[i].key - 1),
+                      top[i].name ? " " : "", top[i].name ? top[i].name : "", top[i].count / seconds);
+    if (kind->host && n < (int)sizeof line) n += snprintf(line + n, sizeof line - n, " (from runtime code %.0f/s)", kind->host / seconds);
+    fprintf(stderr, "%s\n", line);
+}
+static void fault_part(char *out, size_t size, const char *label, FaultKind *kind, double seconds) {
+    const double per_second = kind->count / seconds;
+    const double handler_ms = kind->ticks * 1000.0 / (double)fault_frequency.QuadPart / seconds;
+    if (fault_dispatch_ns >= 0)
+        snprintf(out, size, "%s %.0f/s, handler %.1f ms/s, about %.0f ms/s with Windows' dispatch", label, per_second,
+                 handler_ms, handler_ms + per_second * fault_dispatch_ns / 1e6);
+    else
+        snprintf(out, size, "%s %.0f/s, handler %.1f ms/s (Windows' dispatch not measured)", label, per_second, handler_ms);
+}
+static void fault_reset(FaultKind *kind) {
+    kind->count = kind->ticks = kind->host = 0;
+    for (int i = 0; i < FAULT_SITES; ++i) { kind->sites[i].count = 0; kind->sites[i].key = 0; }
+}
+static void fault_report_maybe(int64_t now) {
+    const LONG64 start = fault_window_start;
+    if (!start) { InterlockedCompareExchange64(&fault_window_start, now, 0); return; }
+    if (now - start < 5 * fault_frequency.QuadPart) return;
+    if (InterlockedCompareExchange64(&fault_window_start, now, start) != start) return;
+    const double seconds = (double)(now - start) / (double)fault_frequency.QuadPart;
+    char a[160] = "", b[160] = "";
+    if (fault_sse4a.count) fault_part(a, sizeof a, "SSE4a traps", &fault_sse4a, seconds);
+    if (fault_gpu.count) fault_part(b, sizeof b, "GPU write faults", &fault_gpu, seconds);
+    fprintf(stderr, "Faults (%.0f s): %s%s%s\n", seconds, a, a[0] && b[0] ? "; " : "", b);
+    if (fault_sse4a.count) fault_top("SSE4a", &fault_sse4a, seconds);
+    if (fault_gpu.count) fault_top("GPU write", &fault_gpu, seconds);
+    fault_reset(&fault_sse4a); fault_reset(&fault_gpu);
+}
+/* Runs deliberate SSE4a traps (extrq xmm0, 0, 0; ret) and times them: the round trip minus the
+ * handler is what Windows' dispatch costs one fault on this PC. Does nothing on CPUs with SSE4a. */
+static void fault_calibrate(void) {
+    static const unsigned char code[] = {0x66, 0x0F, 0x78, 0xC0, 0x00, 0x00, 0xC3};
+    unsigned char *page = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!page) return;
+    memcpy(page, code, sizeof code);
+    FlushInstructionCache(GetCurrentProcess(), page, sizeof code);
+    fault_calibration_page = page;
+    fault_calibration_running = 1;
+    void (*trap)(void) = (void (*)(void))(uintptr_t)page;
+    enum { RUNS = 2000 };
+    trap();  /* warm-up; on a CPU with SSE4a nothing traps */
+    if (!fault_calibration_traps) { fault_calibration_running = 0; return; }
+    fault_sse4a.ticks = 0;
+    const int64_t start = fault_now();
+    for (int i = 0; i < RUNS; ++i) trap();
+    const int64_t total = fault_now() - start;
+    const double round_trip_ns = total * 1e9 / (double)fault_frequency.QuadPart / RUNS;
+    const double handler_ns = fault_sse4a.ticks * 1e9 / (double)fault_frequency.QuadPart / RUNS;
+    fault_dispatch_ns = round_trip_ns > handler_ns ? round_trip_ns - handler_ns : 0;
+    fault_calibration_running = 0;
+    fault_sse4a.ticks = 0;
+    fprintf(stderr, "Faults: one trap costs %.1f us on this PC (%.1f us of it Windows' dispatch); "
+                    "SSE4a traps and GPU write faults are reported every 5 s (BB_FAULT_STATS=0: off)\n",
+            round_trip_ns / 1000.0, fault_dispatch_ns / 1000.0);
+}
 static int sse4a_emulate(CONTEXT *c) {
     const unsigned char *p = (const unsigned char *)(uintptr_t)c->Rip;
     unsigned char code[16];
@@ -873,6 +980,8 @@ static int sse4a_emulate(CONTEXT *c) {
     } else {
         return 0;
     }
+    if (fault_in_calibration(c->Rip)) { InterlockedIncrement(&fault_calibration_traps); c->Rip += i; return 1; }
+    if (fault_stats_on()) fault_site(&fault_sse4a, (uintptr_t)c->Rip, name);
     static int log = -1;
     static volatile long total;
     if (log < 0) { const char *e = getenv("BB_SSE4A_LOG"); log = e && e[0] == '1'; }
@@ -890,12 +999,35 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
     DWORD code = record->ExceptionCode;
     if (code == EXCEPTION_SINGLE_STEP && step_handler && step_handler(info)) return EXCEPTION_CONTINUE_EXECUTION;
-    if (code == EXCEPTION_ILLEGAL_INSTRUCTION && guest_image &&
-        (uintptr_t)info->ContextRecord->Rip - (uintptr_t)guest_image < guest_image_size &&
-        sse4a_emulate(info->ContextRecord)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (code == EXCEPTION_ILLEGAL_INSTRUCTION &&
+        ((guest_image && (uintptr_t)info->ContextRecord->Rip - (uintptr_t)guest_image < guest_image_size) ||
+         fault_in_calibration((uintptr_t)info->ContextRecord->Rip))) {
+        const int stats = fault_stats_on() && fault_frequency.QuadPart;
+        const int calibrating = fault_calibration_running;
+        const int64_t start = stats || calibrating ? fault_now() : 0;
+        if (sse4a_emulate(info->ContextRecord)) {
+            if (stats || calibrating) {
+                const int64_t end = fault_now();
+                InterlockedAdd64(&fault_sse4a.ticks, end - start);
+                if (!calibrating) { InterlockedIncrement64(&fault_sse4a.count); fault_report_maybe(end); }
+            }
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
     if (code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2) {
         /* GPU page tracking (write-protected guest pages) is resolved first. */
-        if (gpu_fault && gpu_fault(info, (void *)record->ExceptionInformation[1])) return EXCEPTION_CONTINUE_EXECUTION;
+        const int stats = fault_stats_on() && fault_frequency.QuadPart;
+        const int64_t start = stats ? fault_now() : 0;
+        if (gpu_fault && gpu_fault(info, (void *)record->ExceptionInformation[1])) {
+            if (stats) {
+                const int64_t end = fault_now();
+                InterlockedAdd64(&fault_gpu.ticks, end - start);
+                InterlockedIncrement64(&fault_gpu.count);
+                fault_site(&fault_gpu, (uintptr_t)info->ContextRecord->Rip, NULL);
+                fault_report_maybe(end);
+            }
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         bb_fault_jmp_buf *recover = recover_point ? recover_point() : NULL;
         if (recover) {
             /* A speculative guest memory read (GPU draw preparation) faulted: the thread resumes
@@ -934,8 +1066,10 @@ void platform_install_fault_handlers(PlatformGpuFault gpu, PlatformRecoverPoint 
     static int installed;
     if (installed) return;
     installed = 1;
+    QueryPerformanceFrequency(&fault_frequency);
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
+    if (fault_stats_on()) fault_calibrate();
 }
 /* Watchdog: a thread that, after the timeout, suspends every other thread of the process and
  * prints its RIP and rbp chain (guest offsets inside the image), then exits with 142 (Linux's

@@ -203,6 +203,12 @@ public:
     /// than the GPU bytes they touch (WindowMerge): those stop being GPU-modified now, and the
     /// words reach VRAM whole. Returns the GPU bytes a window's words took over (0 otherwise).
     u64 NoteSteppedWrite(VAddr addr, std::vector<u8> bytes, bool from_window = false);
+    /// NHL 19 (BB_COPY_BESIDE_GPU, any guest thread): a cheap first check for CopyBesideGpu.
+    [[nodiscard]] bool CanCopyBesideGpu(VAddr dst, u64 size);
+    /// NHL 19 (BB_COPY_BESIDE_GPU): does a guest memcpy (fill: memset with `value`) onto
+    /// GPU-written pages without a write fault when it writes over none of the GPU's bytes. False:
+    /// nothing was done (the caller copies as usual).
+    bool CopyBesideGpu(VAddr dst, const void* src, int value, u64 size, bool fill);
     /// UFC-48: the GPU-modified ranges in [addr, addr + size), clipped (gpu_ranges_mutex).
     std::vector<std::pair<VAddr, VAddr>> GpuModifiedRangesIn(VAddr addr, u64 size) const;
     /// bbport, without write tracking (any thread): the CPU wrote [addr, addr + size) next to data

@@ -121,6 +121,10 @@ public:
     /// bbport: a guest thread wrote [addr, addr + size) with a libc import (memcpy, memset, memmove)
     /// over pages the caches watch (no write tracking): what a write fault did.
     void OnCpuWrite(VAddr addr, u64 size);
+    /// NHL 19 (BB_COPY_BESIDE_GPU, guest threads): a libc copy (fill: memset with `value`) onto
+    /// GPU-written pages that writes over none of the GPU's bytes, done without a write fault
+    /// (BufferCache::CopyBesideGpu). False: nothing done, the caller copies as usual.
+    bool CopyBesideGpu(VAddr dst, const void* src, int value, u64 size, bool fill);
     /// GPU thread, before a write the guest can observe (see Scheduler::WaitHostCopies).
     void WaitHostCopies() {
         DrainDrawPipe();

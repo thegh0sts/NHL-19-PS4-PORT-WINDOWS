@@ -4482,6 +4482,18 @@ void Rasterizer::NoteCommandWrite(VAddr addr, const void* data, u64 size, bool r
     texture_cache.InvalidateMemory(addr, size);
 }
 
+bool Rasterizer::CopyBesideGpu(VAddr dst, const void* src, int value, u64 size, bool fill) {
+    if (!buffer_cache.CanCopyBesideGpu(dst, size) || !IsMapped(dst, size)) {
+        return false;
+    }
+    texture_cache.ResolveReadbacks(dst, size, true); // UFC-91: pending readbacks land first
+    if (!buffer_cache.CopyBesideGpu(dst, src, value, size, fill)) {
+        return false;
+    }
+    texture_cache.InvalidateMemory(dst, size);
+    return true;
+}
+
 void Rasterizer::OnCpuWrite(VAddr addr, u64 size) {
     BbStats::cpu_write_notes.fetch_add(1, std::memory_order_relaxed);
     BbStats::cpu_write_note_bytes.fetch_add(size, std::memory_order_relaxed);
@@ -4491,7 +4503,95 @@ void Rasterizer::OnCpuWrite(VAddr addr, u64 size) {
     }
 }
 
+namespace {
+// NHL 19 (BB_FAULT_STATS=0 turns it off): where a write fault's time goes, every 5 s. The
+// platform's fault statistics give the whole handler; this splits Rasterizer::OnWriteFault.
+struct FaultSections {
+    std::atomic<u64> count{0}, readbacks{0}, drain{0}, mapped{0}, resolve{0}, buffer{0}, buffer_readback{0},
+        texture{0}, extend{0};
+};
+FaultSections fault_sections;
+std::atomic<u64> fault_sections_start{0};
+u64 FaultNowNs() {
+    return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+                   .count());
+}
+bool FaultSectionsOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_FAULT_STATS");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+void FaultSectionsReport(u64 now) {
+    u64 start = fault_sections_start.load(std::memory_order_relaxed);
+    if (start == 0) {
+        fault_sections_start.compare_exchange_strong(start, now);
+        return;
+    }
+    if (now - start < 5'000'000'000ull ||
+        !fault_sections_start.compare_exchange_strong(start, now)) {
+        return;
+    }
+    auto& f = fault_sections;
+    const u64 count = f.count.exchange(0);
+    if (count == 0) {
+        return;
+    }
+    const double seconds = double(now - start) / 1e9;
+    const auto ms = [&](std::atomic<u64>& ns) { return double(ns.exchange(0)) / 1e6 / seconds; };
+    const u64 readbacks = f.readbacks.exchange(0);
+    const double drain = ms(f.drain), mapped = ms(f.mapped), resolve = ms(f.resolve);
+    const double buffer = ms(f.buffer), buffer_readback = ms(f.buffer_readback);
+    const double texture = ms(f.texture), extend = ms(f.extend);
+    std::printf("Write fault time (%.0f s): %.0f faults/s (%.0f/s with a readback); ms/s in: "
+                "draw pipe %.1f, mapped check %.1f, image readbacks %.1f, buffer cache %.1f "
+                "(%.1f of it in faults with a readback), texture cache %.1f, extend %.1f\n",
+                seconds, count / seconds, readbacks / seconds, drain, mapped, resolve, buffer,
+                buffer_readback, texture, extend);
+}
+} // namespace
+
 bool Rasterizer::OnWriteFault(VAddr addr, bool assume_locks, u64 guest_rip, bool* step) {
+    if (FaultSectionsOn()) {
+        // The same steps as below (InvalidateMemory inlined), timed.
+        auto& f = fault_sections;
+        const u64 t0 = FaultNowNs();
+        DrainDrawPipe();
+        const u64 t1 = FaultNowNs();
+        const bool mapped = IsMapped(addr, 8);
+        const u64 t2 = FaultNowNs();
+        f.drain += t1 - t0;
+        f.mapped += t2 - t1;
+        if (!mapped) {
+            return false;
+        }
+        texture_cache.ResolveReadbacks(addr, 8, true); // UFC-91: pending readbacks land first
+        const u64 t3 = FaultNowNs();
+        const u64 readbacks_before = BbStats::readbacks.load(std::memory_order_relaxed);
+        buffer_cache.InvalidateMemory(addr, 8, assume_locks, step);
+        const u64 t4 = FaultNowNs();
+        const bool readback = BbStats::readbacks.load(std::memory_order_relaxed) != readbacks_before;
+        texture_cache.InvalidateMemory(addr, 8);
+        const u64 t5 = FaultNowNs();
+        const bool stepped = step && *step;
+        if (!stepped) {
+            buffer_cache.ExtendWriteFault(addr, guest_rip);
+        }
+        const u64 t6 = FaultNowNs();
+        f.resolve += t3 - t2;
+        f.buffer += t4 - t3;
+        if (readback) {
+            f.buffer_readback += t4 - t3;
+            ++f.readbacks;
+        }
+        f.texture += t5 - t4;
+        f.extend += t6 - t5;
+        ++f.count;
+        FaultSectionsReport(t6);
+        return true;
+    }
     DrainDrawPipe();
     if (!InvalidateMemory(addr, 8, assume_locks, step)) {
         return false;

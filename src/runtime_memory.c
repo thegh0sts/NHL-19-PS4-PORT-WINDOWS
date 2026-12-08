@@ -852,6 +852,13 @@ void runtime_memory_host_copy_done(uintptr_t address, uint64_t size) {
     if (hook_host_copy && size && size <= UINTPTR_MAX-address && host_copy_open_windows && __atomic_load_n(host_copy_open_windows,__ATOMIC_ACQUIRE))
         hook_host_copy(address,size);
 }
+/* NHL 19 (BB_COPY_BESIDE_GPU): the GPU side may do a libc copy itself, without a write fault, when
+ * it lands on GPU-written pages beside the GPU's bytes (Rasterizer::CopyBesideGpu). */
+static RuntimeCopyBesideGpu hook_copy_beside_gpu;
+void runtime_memory_set_copy_beside_gpu_hook(RuntimeCopyBesideGpu hook) { hook_copy_beside_gpu=hook; }
+int runtime_memory_copy_beside_gpu(void *dst, const void *src, int value, uint64_t size, int fill) {
+    return hook_copy_beside_gpu && size && hook_copy_beside_gpu((uintptr_t)dst,src,value,size,fill);
+}
 void runtime_memory_note_cpu_write(uintptr_t address, uint64_t size) {
     if (!write_watch || !size || address>=WATCH_LIMIT || address+size>WATCH_LIMIT) return;
     const uint64_t first=address>>12, last=(address+size-1)>>12;

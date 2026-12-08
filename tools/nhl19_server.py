@@ -416,11 +416,41 @@ def user_identification(account):
             ('NASP', STRING, 'cem_ea_id'), ('ORIG', INT, account.id), ('PIDI', INT, account.id)]
 
 
+class _AskedUser:
+    """A user the game asked about that never signed in to this server (a PSN friend, a player
+    from an earlier session): answered with what the game itself sent, so the hub lists him
+    instead of failing the whole lookup with "Failed to retrieve data"."""
+
+    def __init__(self, blaze_id, name, psn_id):
+        self.id = blaze_id or psn_id
+        self.name = name or f'Player{self.id % 100000}'
+        self.psn_id = psn_id or blaze_id
+
+
+def _asked_user(user):
+    blaze_id = _request_value(user, 'ID', 0) or 0
+    name = _request_value(user, 'NAME', '') or ''
+    external = _request_value(user, 'EXID', 0) or 0
+    return blaze_id, name, external
+
+
 def lookup_users_identification(request) -> bytes:
     asked = (_request_value(request, 'ULST', (STRUCT, [])) or (STRUCT, []))[1]
-    found = [a for a in (_find_account(user) for user in asked) if a is not None]
-    print(f'{base.stamp()} users: lookup of {len(asked)}, found {[a.name for a in found]}', flush=True)
-    return encode_struct([('ULST', LIST, (STRUCT, [user_identification(a) for a in found]))])
+    answer, known, echoed = [], [], []
+    for user in asked:
+        account = _find_account(user)
+        if account is not None:
+            answer.append(account)
+            known.append(account.name)
+            continue
+        blaze_id, name, external = _asked_user(user)
+        if blaze_id or external or name:
+            stand_in = _AskedUser(blaze_id, name, external)
+            answer.append(stand_in)
+            echoed.append((blaze_id, name, external))
+    print(f'{base.stamp()} users: lookup of {len(asked)}: known {known}, unknown answered as asked '
+          f'(id, name, psn) {echoed}', flush=True)
+    return encode_struct([('ULST', LIST, (STRUCT, [user_identification(a) for a in answer]))])
 
 
 base.HANDLERS[(USER_SESSIONS, LOOKUP_USERS_IDENTIFICATION)] = lookup_users_identification

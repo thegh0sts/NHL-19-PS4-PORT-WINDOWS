@@ -88,6 +88,31 @@ public:
                             });
     }
 
+    /// NHL 19 (BB_COPY_BESIDE_GPU): after a write through the backing view (no fault), pages
+    /// that are not GPU-modified become CPU-modified, as a write fault makes them; for the parts
+    /// on GPU-modified pages on_gpu(begin, end) is called instead and their state is kept.
+    /// Decided page by page under the region lock (the GPU side marks pages under it too).
+    void MarkCpuModifiedBesideGpu(VAddr cpu_addr, u64 size, auto&& on_gpu) {
+        IteratePages<false>(cpu_addr, size,
+                            [&on_gpu](RegionManager* manager, u64 offset, size_t size) {
+                                std::scoped_lock lk{manager->lock};
+                                const VAddr base = manager->GetCpuAddr();
+                                for (u64 at = offset; at < offset + size;) {
+                                    const u64 page_end = std::min<u64>(
+                                        offset + size,
+                                        (at & ~(TRACKER_BYTES_PER_PAGE - 1)) + TRACKER_BYTES_PER_PAGE);
+                                    if (manager->template IsRegionModified<Type::GPU>(
+                                            at, page_end - at)) {
+                                        on_gpu(base + at, base + page_end);
+                                    } else {
+                                        manager->template ChangeRegionState<Type::CPU, true>(
+                                            base + at, page_end - at);
+                                    }
+                                    at = page_end;
+                                }
+                            });
+    }
+
     /// Unmark region as modified from the host GPU
     void UnmarkRegionAsGpuModified(VAddr dirty_cpu_addr, u64 query_size) noexcept {
         IteratePages<false>(dirty_cpu_addr, query_size,

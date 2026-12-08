@@ -255,7 +255,10 @@ putting it in front of the command, for example `BB_FLIP_RATE=-1 bash scripts/ru
 | Variable | NHL 19 default | Effect |
 |---|---|---|
 | `BB_READBACKS` / `BB_READBACK_LINEAR` | 2 / 1 | Reads of GPU-written memory. 2 is precise (1 leaves a streak from bearded players' chins to their skates). Without the linear ones, the players and rink render black |
-| `BB_WRITE_WINDOW` / `BB_WRITE_STEP` | 0 / 0 | UFC 3's write handling. On, the players' jerseys shake |
+| `BB_WRITE_WINDOW` | 0 | UFC 3's write windows. On, the players' jerseys shake |
+| `BB_WRITE_STEP` | 1 | A game store beside a few GPU bytes (up to 256 on the page) runs with the page open for one instruction instead of waiting for a readback |
+| `BB_COPY_BESIDE_GPU` | 1 | The game's `memcpy`/`memset`/`memmove` onto GPU-written pages that leave the GPU's bytes alone are done without a write fault (no wait for the GPU) |
+| `BB_FAULT_STATS` | 1 | Every 5 s while faults happen: AMD-only instruction traps and GPU write faults per second and their cost, the busiest game addresses, and where a write fault's time goes. 0 turns it off |
 | `BB_PREUPLOAD` | 1 | Background upload of rewritten memory to the GPU |
 | `BB_FLIP_RATE` | 0 | 0: 60 FPS throughout. `-1`: the game's own choice (30 FPS in matches, as on a PS4) |
 | `BB_ONLINE_SERVER` | 127.0.0.1 | The network mode the game needs to start (no server behind it) |
