@@ -551,6 +551,21 @@ static ABI int32_t net_getpeername(int id, void *addr, uint32_t *len) {
 }
 static ABI int32_t net_abort(int id, int flags) { (void)flags; LOG("abort %d", id); return 0; }
 
+/* ---- resolvers: their own ids (RESOLVER_BASE + n), so an epoll can watch them apart from sockets.
+ * DirtySDK (NHL 19's network library) resolves asynchronously: it creates a resolver, starts the
+ * lookup, adds the resolver to an epoll ("DirtySDK_DNS") and waits for it to be readable. With
+ * every resolver id 1 the epoll watched socket 1 (a UDP socket) instead, never readable: the
+ * game never connected to the Blaze server a host name named (Overtime online: ot.puckpeak.com).
+ * The lookup itself still runs at the start call; the resolver is readable from then on. ---- */
+#define RESOLVER_BASE 0x1000
+#define MAX_RESOLVERS 64
+typedef struct { int used, done; int32_t error; } Resolver;
+static Resolver resolvers[MAX_RESOLVERS];
+static Resolver *get_resolver(int id) {
+    const int i = id - RESOLVER_BASE;
+    return i > 0 && i < MAX_RESOLVERS && resolvers[i].used ? &resolvers[i] : NULL;
+}
+
 /* ---- epoll over poll(): PS4 event {u32 events, pad; u64 ident; u64 data} ---- */
 #define MAX_EPOLLS 32
 #define MAX_WATCH 64
@@ -598,13 +613,20 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         struct pollfd fds[MAX_WATCH];
 #endif
         int ids[MAX_WATCH]; uint64_t data[MAX_WATCH]; uint32_t wants[MAX_WATCH];
-        int n = 0, queued = 0, has_p2p = 0;
+        PsEpollEvent resolved[MAX_WATCH]; /* resolvers whose lookup is done (readable) */
+        int n = 0, queued = 0, has_p2p = 0, done = 0;
         pthread_mutex_lock(&lock);
         Epoll *e = &epolls[eid];
         if (!e->used) { pthread_mutex_unlock(&lock); return fail(9); }
         for (int i = 0; i < e->count; ++i) {
             Socket *k = get_socket(e->watch[i].id);
-            if (!k) continue;
+            if (!k) {
+                const Resolver *rv = get_resolver(e->watch[i].id);
+                if (rv && rv->done && (e->watch[i].events & 1))
+                    resolved[done++] = (PsEpollEvent){.events = 1, .ident = (uint64_t)e->watch[i].id,
+                                                      .data = e->watch[i].data};
+                continue;
+            }
             if (k->p2p) {
                 has_p2p = 1;
                 p2p_pump_locked(k->p2p);
@@ -620,7 +642,7 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         uint64_t now = platform_monotonic_ns();
         int ms = deadline == UINT64_MAX ? -1 : now >= deadline ? 0 :
             (int)((deadline - now + 999999) / 1000000);
-        if (queued) ms = 0;
+        if (queued || done) ms = 0;
         else if (has_p2p && (ms < 0 || ms > 10)) ms = 10;
         int r = 0;
         if (n) {
@@ -635,6 +657,7 @@ static ABI int32_t net_epoll_wait(int eid, PsEpollEvent *events, int max, int ti
         }
         if (r < 0) return fail(host_errno());
         int out = 0;
+        for (int i = 0; i < done && out < max; ++i) events[out++] = resolved[i];
         pthread_mutex_lock(&lock);
         for (int i = 0; i < n && out < max; ++i) {
             Socket *k = get_socket(ids[i]);
@@ -663,10 +686,37 @@ static int ends_with(const char *s, const char *suffix) {
     return 1;
 }
 static int32_t resolver_error;
-static ABI int32_t resolver_create(const char *name, int pool, int flags) { (void)name; (void)pool; (void)flags; return 1; }
-static ABI int32_t resolver_destroy(int id) { (void)id; return 0; }
+static ABI int32_t resolver_create(const char *name, int pool, int flags) {
+    (void)pool;
+    pthread_mutex_lock(&lock);
+    int i = 1;
+    while (i < MAX_RESOLVERS && resolvers[i].used) ++i;
+    if (i < MAX_RESOLVERS) resolvers[i] = (Resolver){.used = 1};
+    pthread_mutex_unlock(&lock);
+    if (i >= MAX_RESOLVERS) return fail(24);
+    if (net_log > 1) LOG("resolver create \"%s\" flags %#x -> %d", name ? name : "", flags, RESOLVER_BASE + i);
+    return RESOLVER_BASE + i;
+}
+static ABI int32_t resolver_destroy(int id) {
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) rv->used = 0;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
+static int32_t resolve_name(const char *host, uint32_t *addr);
+/* The lookup runs now; an asynchronous caller then sees the resolver readable (epoll) and asks for
+ * the result with sceNetResolverGetError. */
 static ABI int32_t resolver_ntoa(int id, const char *host, uint32_t *addr, int timeout, int retry, int flags) {
-    (void)id; (void)timeout; (void)retry; (void)flags;
+    (void)timeout; (void)retry; (void)flags;
+    const int32_t r = resolve_name(host, addr);
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) { rv->error = r; rv->done = 1; }
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+static int32_t resolve_name(const char *host, uint32_t *addr) {
     if (!host || !addr) return fail(22);
     struct in_addr literal;
     if (inet_pton(AF_INET, host, &literal) == 1) { *addr = literal.s_addr; return 0; }
@@ -696,12 +746,23 @@ static ABI int32_t resolver_ntoa(int id, const char *host, uint32_t *addr, int t
     return resolver_error;
 }
 static ABI int32_t resolver_aton(int id, const uint32_t *addr, char *host, int size, int timeout, int retry, int flags) {
-    (void)id; (void)timeout; (void)retry; (void)flags;
+    (void)timeout; (void)retry; (void)flags;
     if (!addr || !host || size <= 0) return fail(22);
     inet_ntop(AF_INET, addr, host, (socklen_t)size);
+    pthread_mutex_lock(&lock);
+    Resolver *rv = get_resolver(id);
+    if (rv) { rv->error = 0; rv->done = 1; }
+    pthread_mutex_unlock(&lock);
     return 0;
 }
-static ABI int32_t resolver_get_error(int id, int32_t *result) { (void)id; if (result) *result = resolver_error; return 0; }
+static ABI int32_t resolver_get_error(int id, int32_t *result) {
+    pthread_mutex_lock(&lock);
+    const Resolver *rv = get_resolver(id);
+    const int32_t error = rv ? rv->error : resolver_error;
+    pthread_mutex_unlock(&lock);
+    if (result) *result = error;
+    return 0;
+}
 static ABI int32_t resolver_abort(int id, int flags) { (void)id; (void)flags; return 0; }
 
 /* ---- NetCtl: connected, with the address of the interface that reaches the server ---- */
@@ -1274,7 +1335,7 @@ static int32_t http_perform(int id, const void *body, uint64_t size) {
     if (colon && (!slash || colon < slash)) port = atoi(colon + 1);
     const char *path = slash ? slash : "/";
     uint32_t addr = 0;
-    if (resolver_ntoa(1, host, &addr, 0, 0, 0) != 0) { h->status = 0; LOG("http %d: %s refused", id, host); return (int32_t)0x80431063; }
+    if (resolve_name(host, &addr) != 0) { h->status = 0; LOG("http %d: %s refused", id, host); return (int32_t)0x80431063; }
     HostSocket s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = addr};
     remap_port(&a);
@@ -1434,6 +1495,19 @@ static ABI int32_t http_read(int id, void *data, uint64_t size) {
     memcpy(data, h->response + h->body_at + h->read_at, n);
     h->read_at += n;
     LOG("http %d: read %zu", id, n);
+    /* BB_NET_LOG=2: the redirector's answer (which Blaze server, port and TLS the game is sent to).
+     * Only the redirector: other answers carry account tokens. */
+    if (net_log >= 2 && n && strstr(h->url, "/redirector/")) {
+        char text[1100]; size_t t = 0;
+        const unsigned char *b = (const unsigned char *)data;
+        for (size_t i = 0; i < n && t < sizeof text - 4; ++i) {
+            const unsigned char c = b[i];
+            if (c == '\n' || c == '\r') { if (t && text[t - 1] != ' ') text[t++] = ' '; }
+            else text[t++] = c >= 0x20 && c < 0x7f ? (char)c : '.';
+        }
+        text[t] = 0;
+        LOG("http %d: redirector answer: %s", id, text);
+    }
     return (int32_t)n;
 }
 static ABI int32_t http_all_headers(int id, char **header, uint64_t *size) {
