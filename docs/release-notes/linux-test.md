@@ -2,7 +2,7 @@
 this build has only been compiled, never run. It may not start at all. If you try it, please report
 what happened, even if it worked: see "Reporting" below.
 
-It's the same NHL 19 port as the Windows v0.4.1 release, built for Linux: the same game fixes and
+It's the same NHL 19 port as the Windows v0.4.2 release, built for Linux: the same game fixes and
 settings, hold ○ for 2 seconds to quit, and the AMD-only instruction emulation for Intel CPUs.
 It opens a launcher window (new, also in testing on Windows) for the game folder and the
 settings, which works with a mouse, a keyboard or a controller.

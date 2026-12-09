@@ -311,6 +311,13 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.4.2 (2026-12-09)
+
+- Overtime online connects: the game's name lookups waited on the wrong thing (the port gave them
+  the same number as a network connection), so it never reached Overtime's game server. It now
+  signs in and reaches Online Versus; full matches are still to be tested
+- `BB_NET_LOG=2` logs the Overtime redirector's answer
+
 ### v0.4.1 (2026-12-09)
 
 - Jerseys no longer jitter in team select: the GPU's fences are written when its work is done
