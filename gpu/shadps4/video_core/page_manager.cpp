@@ -2100,6 +2100,10 @@ u64 PageManager::TakeWindowReprotects() {
     return window_reprotects.exchange(0, std::memory_order_relaxed);
 }
 
+u64 PageManager::CurrentFaultSite() {
+    return current_fault_rip & (HostSite | ReadSite) ? 0 : current_fault_rip;
+}
+
 bool PageManager::WindowSiteBarred() {
     if (!any_barred.load(std::memory_order_acquire)) {
         return false;

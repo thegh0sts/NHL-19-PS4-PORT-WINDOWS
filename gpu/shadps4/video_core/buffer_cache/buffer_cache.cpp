@@ -330,6 +330,36 @@ u64 WriteStepMaxGpuBytes() {
     return max_bytes;
 }
 std::atomic<u64> stepped_write_faults{0}, stepped_write_uploads{0}, stepped_write_conflicts{0};
+// NHL 19 (BB_WRITE_STEP_SITES="2996436,299643b"): guest instructions (offsets in the image, hex)
+// whose stores, decoded and touching none of the GPU's bytes, are stepped on pages past
+// BB_WRITE_STEP_MAX_BYTES too, up to 64 a page per submission. NHL 19 lists its per-frame
+// record loop (0x29962f0), with BB_HONEST_LABELS=1 and BB_COPY_BESIDE_GPU=0: without honest
+// fences, or with the copies, the team select's jerseys jittered (2026-12-09). Raising the limit
+// for every site jittered too.
+bool WriteStepSite(u64 site) {
+    static const std::vector<u64> sites = [] {
+        std::vector<u64> list;
+        if (const char* env = std::getenv("BB_WRITE_STEP_SITES")) {
+            for (const char* at = env; *at;) {
+                char* end = nullptr;
+                const u64 value = std::strtoull(at, &end, 16);
+                if (end == at) {
+                    ++at;
+                    continue;
+                }
+                if (value) {
+                    list.push_back(value);
+                }
+                at = end;
+            }
+            std::printf("GPU: %zu guest store sites stepped beside any number of GPU bytes "
+                        "(BB_WRITE_STEP_SITES)\n", list.size());
+        }
+        return list;
+    }();
+    return site && std::find(sites.begin(), sites.end(), site) != sites.end();
+}
+std::atomic<u64> step_site_faults{0};
 // ufc3: why GPU-page write faults were not stepped (frame stats "Stepped writes").
 std::atomic<u64> step_no_host{0}, step_no_near{0}, step_no_big{0}, step_no_burst{0}, step_no_other{0};
 std::atomic<u64> window_opens{0};
@@ -859,7 +889,11 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
             return false;
         }
     }
-    if (near || gpu_bytes == 0 || gpu_bytes > WriteStepMaxGpuBytes()) {
+    // NHL 19 (BB_WRITE_STEP_SITES): listed sites' exact stores step past the page limit.
+    const bool listed_site = from_guest && exact_begin < exact_end && !near && gpu_bytes != 0 &&
+                             gpu_bytes > WriteStepMaxGpuBytes() &&
+                             WriteStepSite(PageManager::CurrentFaultSite());
+    if (near || gpu_bytes == 0 || (gpu_bytes > WriteStepMaxGpuBytes() && !listed_site)) {
         (near ? step_no_near : gpu_bytes == 0 ? step_no_other : step_no_big)
             .fetch_add(1, std::memory_order_relaxed);
         why = near ? 2 : gpu_bytes == 0 ? 3 : 1;
@@ -874,7 +908,7 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
     if (burst.first != tick) {
         burst = {tick, 0};
     }
-    if (burst.second >= 8) {
+    if (burst.second >= (listed_site ? 64u : 8u)) {
         if (windows) {
             if (window_range_ok) {
                 window_opens.fetch_add(1, std::memory_order_relaxed);
@@ -891,6 +925,9 @@ bool BufferCache::DecideWriteStep(VAddr device_addr, u64 size, bool assume_locks
     }
     ++burst.second;
     stepped_write_faults.fetch_add(1, std::memory_order_relaxed);
+    if (listed_site) {
+        step_site_faults.fetch_add(1, std::memory_order_relaxed);
+    }
     note_exact();
     return true;
 }
@@ -2628,13 +2665,18 @@ void BufferCache::ProcessLateWrites() {
     // ufc3 (BB_WRITE_STEP): the changed bytes of a single-stepped CPU write, in 4-byte words
     // (vkCmdUpdateBuffer). A word with GPU-owned bytes is not uploaded (the guest copy of the GPU
     // part is stale); such conflicts are counted (frame stats "stepped writes").
-    for (const auto& [addr, bytes] : stepped) {
+    for (auto& [addr, bytes] : stepped) {
         const u64 size = bytes.size();
         const u64 first = addr >> block_shift, last = (addr + size - 1) >> block_shift;
         if (((addr | size) & 3) != 0 || !resident_ranges.Contains(first, last + 1) ||
             in_place_blocks.Overlaps(first, last + 1)) {
             continue; // not in VRAM: the next upload of the page reads the guest's bytes
         }
+        // NHL 19: the words as the guest has them now, not as the step (or copy) left them. A
+        // later CPU write of the same words that reached VRAM first (a CPU-modified page's upload
+        // at a binding, before this packet's late writes ran) was put back to its older value,
+        // and the team select's jerseys jittered (stepped writes with copies beside GPU data).
+        runtime_memory_read_backing(addr, bytes.data(), size);
         const auto* arena = GetArena(first, last);
         for (u64 at = 0; at < size;) {
             u64 run = 0;
@@ -3022,6 +3064,10 @@ void BufferCache::Maintain() {
                         step_no_host.exchange(0) / 5.0, step_no_near.exchange(0) / 5.0,
                         step_no_big.exchange(0) / 5.0, step_no_burst.exchange(0) / 5.0,
                         step_no_other.exchange(0) / 5.0);
+            if (const u64 listed = step_site_faults.exchange(0, std::memory_order_relaxed)) {
+                std::printf("Stepped writes of listed sites past the page limit "
+                            "(BB_WRITE_STEP_SITES): %.1f/s\n", listed / 5.0);
+            }
             if (const u64 opens = window_opens.exchange(0)) {
                 std::printf("Write windows: %.1f/s opened instead of a readback; CPU took over "
                             "%llu GPU bytes (%llu GPU bytes left GPU-owned beside them), readbacks "

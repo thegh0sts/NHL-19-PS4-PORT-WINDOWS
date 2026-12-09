@@ -257,7 +257,9 @@ putting it in front of the command, for example `BB_FLIP_RATE=-1 bash scripts/ru
 | `BB_READBACKS` / `BB_READBACK_LINEAR` | 2 / 1 | Reads of GPU-written memory. 2 is precise (1 leaves a streak from bearded players' chins to their skates). Without the linear ones, the players and rink render black |
 | `BB_WRITE_WINDOW` | 0 | UFC 3's write windows. On, the players' jerseys shake |
 | `BB_WRITE_STEP` | 1 | A game store beside a few GPU bytes (up to 256 on the page) runs with the page open for one instruction instead of waiting for a readback |
-| `BB_COPY_BESIDE_GPU` | 1 | The game's `memcpy`/`memset`/`memmove` onto GPU-written pages that leave the GPU's bytes alone are done without a write fault (no wait for the GPU) |
+| `BB_COPY_BESIDE_GPU` | 0 | 1: the game's `memcpy`/`memset`/`memmove` onto GPU-written pages that leave the GPU's bytes alone are done without a write fault. Off since it made the team select's jerseys jitter |
+| `BB_HONEST_LABELS` | 1 | The game's GPU fences are written once the GPU has run the work before them, not when it is recorded (without it the game rewrites data the GPU has yet to draw: jittering jerseys) |
+| `BB_WRITE_STEP_SITES` | `2996436,…,299646e` | Game instructions (offsets, hex) whose stores beside GPU bytes are stepped on any page, not only pages with up to 256 GPU bytes: the per-frame record loop at `0x29962f0` |
 | `BB_READ_STEP` | 1 | A game read on a GPU-written page that reads none of the GPU's bytes (the game's fence checks) runs with the page readable for one instruction instead of waiting for the GPU and a readback |
 | `BB_FAULT_STATS` | 1 | Every 5 s while faults happen: AMD-only instruction traps and GPU write faults per second and their cost, the busiest game addresses, and where a write fault's time goes. 0 turns it off |
 | `BB_PREUPLOAD` | 1 | Background upload of rewritten memory to the GPU |

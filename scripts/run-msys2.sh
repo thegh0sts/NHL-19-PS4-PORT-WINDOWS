@@ -80,7 +80,12 @@ if [[ $profile == nhl19 || $profile == ufc3 ]]; then
         # background pre-upload stays on: without it the main menu's mode tiles are missing. Black
         # models without the linear readbacks above.
         export BB_WRITE_WINDOW=${BB_WRITE_WINDOW:-0} BB_PREUPLOAD=${BB_PREUPLOAD:-1} BB_WRITE_STEP=${BB_WRITE_STEP:-1}
-        export BB_COPY_BESIDE_GPU=${BB_COPY_BESIDE_GPU:-1}
+        # 2026-12-09: copies beside GPU data made the team select's jerseys jitter (fences written
+        # before the GPU ran the work made it worse): off, with honest fences. The game's
+        # per-frame record loop (0x29962f0) is stepped beside its pages' GPU bytes instead
+        # (BB_WRITE_STEP_SITES): readback waits 80/s -> ~18/s, team select calm.
+        export BB_COPY_BESIDE_GPU=${BB_COPY_BESIDE_GPU:-0} BB_HONEST_LABELS=${BB_HONEST_LABELS:-1}
+        export BB_WRITE_STEP_SITES=${BB_WRITE_STEP_SITES:-2996436,299643b,2996440,2996445,2996469,299646e}
         # Reads beside GPU data (the game's fence labels share pages with GPU-written bytes) run
         # single-stepped instead of waiting for the GPU's work and a readback (BB_READ_STEP).
         export BB_READ_STEP=${BB_READ_STEP:-1}

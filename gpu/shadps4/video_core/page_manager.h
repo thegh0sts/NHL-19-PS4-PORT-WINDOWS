@@ -85,6 +85,9 @@ public:
     /// cannot see a CPU write that leaves the stale guest value over GPU bytes (VRAM keeps the
     /// GPU's); a site that writes over GPU data reads the page back first, as without windows.
     static bool WindowSiteBarred();
+    /// NHL 19 (BB_WRITE_STEP_SITES): the write fault being handled on this thread: its guest
+    /// instruction's offset in the image (0: none or not guest code).
+    static u64 CurrentFaultSite();
     /// UFC-48: GPU bytes left GPU-owned, since the last call, on pages where a window's CPU writes
     /// took over others (the bytes a window cannot tell were rewritten unchanged).
     static u64 TakeWindowAmbiguousBytes();
