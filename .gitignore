@@ -56,3 +56,5 @@ user.broken/
 /captures/
 /*.log
 /patches.json.off
+# Mod files (may contain game data); never committed
+/nhl19-mods/
