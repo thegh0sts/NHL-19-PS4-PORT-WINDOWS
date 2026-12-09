@@ -33,7 +33,7 @@ and HUD drawn, at 60 FPS on a modern PC. Most other modes haven't been tested ye
 | Other modes (Franchise, Be a Pro, Ones, EASHL offline...) | Not tested yet |
 | Main menu hub tiles | Missing: they're drawn by the game's web engine (EAWebKit), which isn't loaded yet |
 | Frame rate | 60 FPS throughout (the game asks for 30 in matches; the port keeps 60) |
-| Player jerseys (cloth) | Calm with the default settings; a slight jitter at the hem in team select |
+| Player jerseys (cloth) | Calm with the default settings, team select included (since v0.4.1) |
 | Bearded players | Drawn correctly (since v0.2.0) |
 | Saves | Profile and game-mode saves work, without the low-storage warning (since v0.2.1) |
 | Controller | Working (one local player for now) |
@@ -310,6 +310,17 @@ Please don't attach game files or anything from the `out` folder: they're made f
 can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.4.1 (2026-12-09)
+
+- Jerseys no longer jitter in team select: the GPU's fences are written when its work is done
+  (`BB_HONEST_LABELS`), and the copies beside GPU data from v0.4.0 are off
+- Intel CPUs: a game patch replaces four AMD-only instructions the port emulated up to ~126,000
+  times a second
+- The game's fence checks read their value without waiting for the GPU (`BB_READ_STEP`), and one
+  per-frame loop's writes are stepped (`BB_WRITE_STEP_SITES`): ~80 waits for the GPU a second to
+  under 20
+- The log's fault statistics name the slowest game addresses
 
 ### v0.4.0 (2026-12-08)
 
