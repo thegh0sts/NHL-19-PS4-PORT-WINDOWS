@@ -110,6 +110,7 @@ out['BB_INTERNAL_WIDTH'], out['BB_INTERNAL_HEIGHT'] = w, h
 size = pick('display', ['', '1920x1080', '2560x1440', '3840x2160'], 0)
 if size: out['BB_WINDOW_SIZE'] = size
 out['BB_FSR1'] = '1' if s.get('upscaler') == '1' else '0'
+out['BB_UPSCALER'] = 'fsr3' if s.get('upscaler') == '2' else 'off'  # FSR 3.1 (experimental)
 sharp = pick('sharpness', ['2000', '1000', '500', '200'], 2)  # Off, Low, Medium, High
 out['BB_RCAS'] = '0' if s.get('sharpness') == '0' else '1'
 out['BB_RCAS_ATTENUATION'] = sharp

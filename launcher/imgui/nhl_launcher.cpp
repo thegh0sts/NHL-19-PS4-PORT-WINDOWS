@@ -222,7 +222,7 @@ const char* const kDisplayNames[] = {"Same as the game", "1920 x 1080 (Full HD)"
 const char* const kFpsNames[] = {"60 FPS", "90 FPS", "120 FPS", "144 FPS", "240 FPS", "No limit"};
 const char* const kFpsLimits[] = {"60", "90", "120", "144", "240", "0"};
 const char* const kPresentNames[] = {"Mailbox", "VSync (FIFO)", "Immediate (may tear)"};
-const char* const kUpscalerNames[] = {"Off (bilinear)", "AMD FSR 1.0"};
+const char* const kUpscalerNames[] = {"Off (bilinear)", "AMD FSR 1.0", "AMD FSR 3.1 (experimental)"};
 const char* const kSharpnessNames[] = {"Off", "Low", "Medium", "High"};
 // Online play (online_mode= in sacredfire.ini). NHL19.exe's window also has Join / Host server for a
 // LAN game; this launcher keeps such a choice until another one is picked here.
