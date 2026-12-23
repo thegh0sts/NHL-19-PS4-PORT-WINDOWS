@@ -80,6 +80,8 @@ CameraMotion::CameraMotion(const Instance& instance_, Scheduler& scheduler_,
     // The upscaler can be switched on from the menu at any time: the camera is always tracked
     // unless BB_UPSCALER=none.
     for_upscaler = !(upscaler && std::strcmp(upscaler, "none") == 0);
+    const char* profile = std::getenv("BB_GAME_PROFILE");
+    forward_scene = profile && std::strcmp(profile, "nhl19") == 0;
     const auto device = instance.GetDevice();
     if (for_upscaler) {
         const std::array<vk::DescriptorSetLayoutBinding, 3> motion_bindings = {{
@@ -182,6 +184,12 @@ float CameraMotion::VerticalFov() const noexcept {
 float CameraMotion::Near() const noexcept {
     // depth = zs + zo / z is 0 at the near plane.
     return -current.proj[3] / current.proj[2];
+}
+
+float CameraMotion::Far() const noexcept {
+    // depth = zs + zo / z is 1 at the far plane.
+    return forward_scene && current.proj[2] > 1.0f ? current.proj[3] / (1.0f - current.proj[2])
+                                                   : 3000.0f;
 }
 
 void CameraMotion::PrintState(int frame) const {
@@ -360,6 +368,58 @@ void CameraMotion::OnGBufferPass(VideoCore::ImageId depth, float x_sign, float y
     }
     gbuffer_x_sign = x_sign;
     gbuffer_y_sign = y_sign;
+}
+
+void CameraMotion::OnForwardConstants(const float* data, VideoCore::ImageId depth, float x_sign,
+                                      float y_sign) {
+    const float* view = data;
+    const float* proj = data + 16;
+    // A perspective camera of the whole 16:9 screen, looking down -z (clip w = -z).
+    const float aspect = proj[0] != 0.0f ? proj[5] / proj[0] : 0.0f;
+    if (view[3] != 0.0f || view[7] != 0.0f || view[11] != 0.0f || view[15] != 1.0f ||
+        proj[1] != 0.0f || proj[4] != 0.0f || proj[11] != -1.0f || proj[15] != 0.0f ||
+        !(proj[10] < -1.0f) || !(proj[14] < 0.0f) || std::abs(aspect - 16.0f / 9.0f) > 0.05f) {
+        return;
+    }
+    depth_id = depth;
+    // Rows of the 3x4 view, with z turned to +z in front, as the motion shader has it:
+    // depth = zs + zo / z.
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            pass_camera.view[r * 4 + c] = (r == 2 ? -1.0f : 1.0f) * view[c * 4 + r];
+        }
+    }
+    pass_camera.inv_view = InverseAffine(pass_camera.view);
+    pass_camera.proj = {proj[0] * x_sign, proj[5] * y_sign, -proj[10], proj[14]};
+    pass_camera.valid = true;
+    pass_has_camera = true;
+    frame_has_camera = true;
+    static bool printed = false;
+    if (!printed) {
+        printed = true;
+        std::printf("Camera motion: scene camera found, projection x %.4f y %.4f z %.6f %.6f, "
+                    "viewport %s%s\n",
+                    proj[0], proj[5], proj[10], proj[14], x_sign < 0.0f ? "-x" : "+x",
+                    y_sign < 0.0f ? "-y" : "+y");
+    }
+}
+
+bool CameraMotion::CommitForwardCamera() {
+    CommitFrameCamera();
+    if (!current.valid || !previous.valid) {
+        return true;
+    }
+    // Meters and radians a broadcast camera does not cover in one frame.
+    const auto& a = current;
+    const auto& b = previous;
+    const float turn = a.view[8] * b.view[8] + a.view[9] * b.view[9] + a.view[10] * b.view[10];
+    float moved = 0.0f;
+    for (int r = 0; r < 3; ++r) {
+        const float d = a.inv_view[r * 4 + 3] - b.inv_view[r * 4 + 3];
+        moved += d * d;
+    }
+    const float zoom = std::abs(a.proj[0] / b.proj[0]);
+    return turn < 0.97f || moved > 9.0f || zoom > 1.25f || zoom < 0.8f;
 }
 
 void CameraMotion::CommitFrameCamera() {

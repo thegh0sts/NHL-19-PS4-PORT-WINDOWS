@@ -5,7 +5,7 @@
 #
 #   bash scripts/run-msys2.sh [GAME_DIR] [extra loader arguments...]
 #   GAME_DIR: the game folder with eboot.bin (default: $BB_GAME_DIR, else ./nhl19)
-#   BB_SKIP_PREPARE=1   run again without preparing (after the first run)
+#   BB_SKIP_PREPARE=1   run again without preparing (after the first run); the patches are still updated
 # Any BB_* variable set before it reaches the game (BB_LOG_UNRESOLVED=1, BB_NEO=1, ...).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
@@ -41,9 +41,11 @@ if [[ ${BB_SKIP_PREPARE:-0} != 1 ]]; then
     aerolib_args=(); [[ -f share/aerolib.inl ]] && aerolib_args=(--aerolib share/aerolib.inl)
     python3 tools/gen_import_names.py --out "$out" "${aerolib_args[@]}"
     python3 scripts/content_profile.py "$game" --out "$out" --sku "${BB_CONTENT_SKU:-full}"
-    python3 scripts/patches.py --patches-dir "${BB_PATCHES_DIR:-patches}" --patches-config "${BB_PATCHES_CONFIG:-patches.json}" \
-        --app-version "$version" --title-id "$title" --out "$out" --settings "$BB_CONFIG"
 fi
+# The patches every time, also with BB_SKIP_PREPARE=1 (it takes a moment): an earlier run's set was
+# reused otherwise, e.g. Overtime online's, which leaves the performance patches out.
+python3 scripts/patches.py --patches-dir "${BB_PATCHES_DIR:-patches}" --patches-config "${BB_PATCHES_CONFIG:-patches.json}" \
+    --app-version "$version" --title-id "$title" --out "$out" --settings "$BB_CONFIG"
 patch_args=(); [[ -f $out/patches.bin ]] && patch_args=(--patches "$out/patches.bin")
 export BB_NEO=${BB_NEO:-0}
 # NHL 19: with the runtime's offline network answers the sim thread reads an online-service object

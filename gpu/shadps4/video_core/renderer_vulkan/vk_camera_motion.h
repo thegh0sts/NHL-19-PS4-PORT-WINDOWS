@@ -74,6 +74,22 @@ public:
     /// A bound constant buffer of 864 bytes: checks the scene constant signature.
     void OnConstants(const float* data);
 
+    /// NHL 19 (BB_GAME_PROFILE=nhl19): the scene is drawn forward (one R11G11B10F color target and
+    /// a D32S8 depth), its camera is in a 544-byte constant buffer, and the frame is composed by
+    /// compute (no display pass): the pass after the scene ends the frame here.
+    [[nodiscard]] bool ForwardScene() const noexcept {
+        return forward_scene;
+    }
+    /// The 544-byte constants of a draw into `depth`: column-major view (0), projection (16),
+    /// view-projection (32) and the previous frame's (48). Not a camera: ignored.
+    void OnForwardConstants(const float* data, VideoCore::ImageId depth, float x_sign,
+                            float y_sign);
+    /// Before the upscaler runs: this frame's camera becomes the current one. True when it jumped
+    /// (a camera cut): the history must not be reused.
+    bool CommitForwardCamera();
+    /// Far plane of the current camera.
+    [[nodiscard]] float Far() const noexcept;
+
     /// The G-buffer pass (5+ color targets): its depth is the scene depth.
     /// `x_sign`/`y_sign`: signs of the G-buffer pass's viewport x/y scale (window = ndc * scale +
     /// offset). The motion shaders take ndc as +y down the screen, so the projection's scales are
@@ -100,6 +116,7 @@ private:
     Runtime& runtime;
     bool debug_overlay = false;
     bool for_upscaler = false;
+    bool forward_scene = false;
     vk::UniqueDescriptorSetLayout motion_desc_layout;
     vk::UniquePipelineLayout motion_pipeline_layout;
     vk::UniquePipeline motion_pipeline;

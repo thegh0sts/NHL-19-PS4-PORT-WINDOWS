@@ -18,6 +18,7 @@
 #include "bbport_toggles.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
+#include "video_core/host_shaders/upscale_merge_r11g11b10_comp.h"
 #include "video_core/host_shaders/upscale_reactive_comp.h"
 #include "video_core/host_shaders/taa_comp.h"
 #include "video_core/host_shaders/taa_sharpen_comp.h"
@@ -183,6 +184,9 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
     // Available unless BB_UPSCALER=none; on/off and the parameters are the menu's settings.
     const char* env = std::getenv("BB_UPSCALER");
     enabled = !(env && std::strcmp(env, "none") == 0);
+    if (camera_motion.ForwardScene()) {
+        trigger_hash = 0x731d6c78; // NHL 19: the first post-processing pass over the scene color
+    }
     if (const char* hash = std::getenv("BB_UPSCALE_BEFORE_CS")) {
         trigger_hash = std::strtoull(hash, nullptr, 16);
     }
@@ -410,6 +414,10 @@ void TemporalUpscaler::OnDispatch(u64 cs_hash) {
         return;
     }
     done_this_frame = true;
+    if (camera_motion.ForwardScene() && Active() && scene_color && camera_motion.Depth() &&
+        camera_motion.CommitForwardCamera()) {
+        reset = true;
+    }
     if (!scene_color || !camera_motion.Ready() || !Active()) {
         reset = true;
         return;
@@ -655,6 +663,9 @@ void TemporalUpscaler::CreatePipelines() {
         }));
     }
     merge_pipeline = compute(UPSCALE_MERGE_COMP, *merge_pipeline_layout);
+    if (camera_motion.ForwardScene()) {
+        merge_r11g11b10_pipeline = compute(UPSCALE_MERGE_R11G11B10_COMP, *merge_pipeline_layout);
+    }
     storage_layout(3, reactive_desc_layout, reactive_pipeline_layout, 3 * sizeof(float));
     reactive_pipeline = compute(UPSCALE_REACTIVE_COMP, *reactive_pipeline_layout);
     storage_layout(2, taa_sharpen_desc_layout, taa_sharpen_pipeline_layout, sizeof(float));
@@ -1110,9 +1121,29 @@ void TemporalUpscaler::Run() {
     const bool reduced = ReducedScene(color) && scene_targets.EligibleScene(depth);
     const u32 w = reduced ? scene_targets.Size().width : ow;
     const u32 h = reduced ? scene_targets.Size().height : oh;
-    if (color.info.pixel_format != vk::Format::eR16G16B16A16Sfloat ||
+    // NHL 19's scene is multisampled: 731d6c78 is the game's own resolve. FSR cannot read such an
+    // image (it hung the GPU). `failed` also stops the jitter.
+    if (color.info.num_samples > 1 || color.backing->num_samples > 1 ||
+        depth.info.num_samples > 1 || depth.backing->num_samples > 1) {
+        std::printf("Upscaler: not run: the scene is multisampled (color x%u, depth x%u)\n",
+                    color.backing->num_samples, depth.backing->num_samples);
+        failed = true;
+        return;
+    }
+    const vk::Format color_format = color.info.pixel_format;
+    const bool r11g11b10 =
+        camera_motion.ForwardScene() && color_format == vk::Format::eB10G11R11UfloatPack32;
+    if ((color_format != vk::Format::eR16G16B16A16Sfloat && !r11g11b10) ||
         depth.info.size.width != ow || depth.info.size.height != oh ||
         !(color.usage_flags & vk::ImageUsageFlagBits::eStorage)) {
+        static bool printed = false;
+        if (!printed) {
+            printed = true;
+            std::printf("Upscaler: not run: scene color %s %ux%u%s, depth %ux%u\n",
+                        vk::to_string(color_format).c_str(), ow, oh,
+                        color.usage_flags & vk::ImageUsageFlagBits::eStorage ? "" : " (no storage)",
+                        depth.info.size.width, depth.info.size.height);
+        }
         return;
     }
     if (!EnsureResources(w, h, ow, oh, true)) {
@@ -1123,7 +1154,7 @@ void TemporalUpscaler::Run() {
     const auto depth_view =
         CachedView(depth, depth_format, vk::ImageAspectFlagBits::eDepth);
     const auto color_view =
-        CachedView(color, vk::Format::eR16G16B16A16Sfloat, vk::ImageAspectFlagBits::eColor);
+        CachedView(color, color_format, vk::ImageAspectFlagBits::eColor);
 
     scheduler.EndRendering();
     runtime.Transit(&depth, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eComputeShader,
@@ -1144,7 +1175,25 @@ void TemporalUpscaler::Run() {
         input_color_view = c.view;
         input_depth_view = d.view;
     }
+    // The first runs, step by step in the log: a driver crash leaves nothing else.
+    static int runs = 0;
+    const bool trace = camera_motion.ForwardScene() && runs < 3;
+    runs += trace;
+    const auto step = [trace](const char* name) {
+        if (trace) {
+            std::printf("Upscaler: run %d: %s\n", runs, name);
+            std::fflush(stdout);
+        }
+    };
+    if (trace) {
+        std::printf("Upscaler: run %d: color %s samples %u/%u usage %s, depth %s samples %u/%u\n", runs,
+                    vk::to_string(color.info.pixel_format).c_str(), color.info.num_samples,
+                    color.backing->num_samples, vk::to_string(color.usage_flags).c_str(),
+                    vk::to_string(depth_format).c_str(), depth.info.num_samples,
+                    depth.backing->num_samples);
+    }
     const auto cmdbuf = scheduler.CommandBuffer();
+    step(cmdbuf ? "command buffer" : "NO command buffer");
     const Breadcrumbs::Scope crumb{cmdbuf, scheduler.CrumbStream(), "TAA"};
 
     const auto own_barrier = [&](vk::Image image, vk::ImageLayout old_layout,
@@ -1172,7 +1221,9 @@ void TemporalUpscaler::Run() {
     own_barrier(vk::Image(output_image), vk::ImageLayout::eUndefined, all,
                 vk::AccessFlagBits2::eNone, vk::ImageLayout::eGeneral, all, rw);
 
+    step("images ready");
     camera_motion.RecordMotion(input_depth_view, *motion_view, w, h);
+    step("motion recorded");
     own_barrier(vk::Image(motion_image), vk::ImageLayout::eGeneral,
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
@@ -1235,7 +1286,7 @@ void TemporalUpscaler::Run() {
         info.frameTimeMilliseconds = frame_ms;
         info.preExposure = 1.0f;
         info.cameraNear = camera_motion.Near();
-        info.cameraFar = 3000.0f;
+        info.cameraFar = camera_motion.Far();
         info.cameraVerticalFovRadians = camera_motion.VerticalFov();
         info.viewSpaceToMeters = 1.0f;
         // RCAS strength 0..1 (menu, BB_FSR_SHARPNESS); jitter at 1:1 softens the image slightly.
@@ -1265,6 +1316,7 @@ void TemporalUpscaler::Run() {
             dispatched = true;
         }
     }
+    step(dispatched ? "FSR recorded" : "FSR not recorded");
     if (dispatched) {
         reset = false;
         dispatched_last_frame = true;
@@ -1277,7 +1329,6 @@ void TemporalUpscaler::Run() {
             camera_motion.PrintState(dump);
             const vk::Format format = color.info.pixel_format;
             const bool rgba16f = format == vk::Format::eR16G16B16A16Sfloat;
-            const bool r11g11b10 = format == vk::Format::eB10G11R11UfloatPack32;
             if (rgba16f || r11g11b10) {
                 DumpImages(instance, scheduler, cmdbuf, dump,
                            {{input_color, w, h, rgba16f ? 8u : 4u, "input",
@@ -1343,12 +1394,14 @@ void TemporalUpscaler::Run() {
                              ? 1
                          : debug_view == BbSettings::DebugMotion ? 2
                                                                  : 0;
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *merge_pipeline);
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute,
+                            r11g11b10 ? *merge_r11g11b10_pipeline : *merge_pipeline);
         cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *merge_pipeline_layout, 0,
                                     writes);
         cmdbuf.pushConstants(*merge_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
                              sizeof(mode), &mode);
         cmdbuf.dispatch((ow + 7) / 8, (oh + 7) / 8, 1);
+        step("written back");
     }
 }
 

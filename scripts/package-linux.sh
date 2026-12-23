@@ -66,6 +66,7 @@ aerolib=${BB_AEROLIB:-}
 [[ -n $aerolib && -f $aerolib ]] || { echo 'package-linux: no aerolib.inl (set BB_AEROLIB)' >&2; exit 1; }
 cp "$aerolib" "$stage/share/aerolib.inl"
 cp gpu/third_party/imgui/LICENSE.txt "$stage/licenses/Dear-ImGui-LICENSE.txt"
+cp launcher/imgui/fonts/OFL-*.txt "$stage/licenses/"
 cp third_party/LibAtrac9/LICENSE* "$stage/licenses/" 2>/dev/null || true
 cp third_party/minimp3/LICENSE "$stage/licenses/minimp3-LICENSE" 2>/dev/null || true
 cp "$sdl_src/LICENSE.txt" "$stage/licenses/SDL3-LICENSE.txt" 2>/dev/null || true

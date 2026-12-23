@@ -74,8 +74,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title) : width{width_}
     if (const char* size = std::getenv("BB_WINDOW_SIZE")) {
         int w = 0, h = 0;
         if (std::sscanf(size, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 7680 && h <= 4320) {
-            std::printf("Window: %dx%d (BB_WINDOW_SIZE), the game's output %dx%d scaled to it\n", w, h,
-                        width_, height_);
+            std::printf("Window: %dx%d (BB_WINDOW_SIZE), the game's picture scaled to it\n", w, h);
             width_ = w;
             height_ = h;
         }

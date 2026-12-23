@@ -122,6 +122,7 @@ add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
 add_host_shader(post_process.frag post_process_frag)
 add_host_shader(camera_motion.comp camera_motion_comp)
 add_host_shader(upscale_merge.comp upscale_merge_comp)
+add_host_shader(upscale_merge.comp upscale_merge_r11g11b10_comp SCENE_R11G11B10=1)
 add_host_shader(upscale_reactive.comp upscale_reactive_comp)
 add_host_shader(taa.comp taa_comp)
 add_host_shader(taa_sharpen.comp taa_sharpen_comp)
@@ -389,11 +390,10 @@ if (WIN32)
     target_link_libraries(nhl-launcher PRIVATE crypt32) # the ShadNet password, encrypted for the Windows user (DPAPI)
 endif()
 target_compile_definitions(nhl-launcher PRIVATE BB_BUILD_VERSION="${BB_BUILD_VERSION}"
-    BB_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf"
-    BB_BOLD_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans-Bold.ttf")
+    BB_FONT_DIR="${BB_LAUNCHER_SRC}/fonts")
 # The fonts are assembled into the program (.incbin): a changed font rebuilds it.
-set_source_files_properties(${BB_LAUNCHER_SRC}/nhl_launcher.cpp PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans.ttf;${CMAKE_CURRENT_SOURCE_DIR}/third_party/fonts/DejaVuSans-Bold.ttf")
+file(GLOB BB_LAUNCHER_FONTS ${BB_LAUNCHER_SRC}/fonts/*.ttf)
+set_source_files_properties(${BB_LAUNCHER_SRC}/nhl_launcher.cpp PROPERTIES OBJECT_DEPENDS "${BB_LAUNCHER_FONTS}")
 set_source_files_properties(${BB_LAUNCHER_SRC}/nhl_launcher.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 if (WIN32)
     # A window program (no console), with the Windows launcher's icon and DPI-aware manifest.

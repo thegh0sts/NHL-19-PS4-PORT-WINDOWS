@@ -121,6 +121,7 @@ cp packaging/windows/README-Windows.md "$stage/README-Windows.md"
 
 # Licences: the submodules, then MSYS2's copies for the libraries it supplied.
 cp gpu/third_party/imgui/LICENSE.txt "$stage/licenses/Dear-ImGui-LICENSE.txt"
+cp launcher/imgui/fonts/OFL-*.txt "$stage/licenses/"
 cp third_party/LibAtrac9/LICENSE "$stage/licenses/LibAtrac9-LICENSE.txt" 2>/dev/null || cp third_party/LibAtrac9/LICENSE.md "$stage/licenses/LibAtrac9-LICENSE.md" 2>/dev/null || true
 cp gpu/third_party/fsr-vulkan/LICENSE* "$stage/licenses/" 2>/dev/null || true
 cp gpu/third_party/sirit/LICENSE.txt "$stage/licenses/sirit-LICENSE.txt" 2>/dev/null || true

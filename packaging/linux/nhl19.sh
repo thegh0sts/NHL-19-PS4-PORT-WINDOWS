@@ -2,6 +2,7 @@
 # NHL 19 native port (Linux test release). Usage:
 #   ./nhl19.sh                      the launcher window (game folder, settings, Play)
 #   ./nhl19.sh --play               plays with the launcher's settings, without the window
+#   ./nhl19.sh --play --offline     the same without the online mode, this once
 #   ./nhl19.sh /path/to/CUSA11126   plays that game folder (CUSA11126-patch beside it is merged in
 #                                   automatically) and remembers it
 # Settings: ~/.local/share/NHL19Native/sacredfire.ini (the launcher's, the same file as on Windows);
@@ -42,6 +43,7 @@ PY
 
 play=0
 if [[ ${1:-} == --play ]]; then play=1; shift; fi
+if [[ ${1:-} == --offline ]]; then export BB_PLAY_OFFLINE=1; shift; fi
 if [[ $# -gt 0 && -d $1 ]]; then
     ini_value game "$(cd -- "$1" && pwd)"; shift; play=1
     ini_value update ''  # its update: beside it
@@ -79,7 +81,7 @@ export_unset() {
     done
 }
 [[ -f $ini ]] && export_unset < <(python3 - "$ini" <<'PY'
-import sys
+import os, sys
 s = {}
 for line in open(sys.argv[1], encoding='utf-8-sig').read().splitlines():
     if '=' in line:
@@ -92,22 +94,28 @@ if s.get('fullscreen') == '1': out['BB_FULLSCREEN'] = '1'
 if s.get('validation') == '1': out['BB_VK_VALIDATION'] = '1'
 if s.get('frame_stats') == '1': out['BB_FRAME_STATS'] = '1'
 if s.get('clear_cache') == '1': out['BB_CLEAR_SHADER_CACHE'] = '1'
+if s.get('menu_trace') == '1': out['BB_MENU_TRACE'] = '1'
+if s.get('monitor', '0') not in ('', '0'): out['BB_DISPLAY'] = s['monitor']
 if s.get('gamepad'): out['BB_GAMEPAD'] = s['gamepad']
 if s.get('player'): out['BB_USER_NAME'] = s['player']
 if s.get('language'): out['BB_LANGUAGE'] = s['language']
 if s.get('log_dir'): out['BB_LOG_DIR'] = s['log_dir']
 # Overtime online: run.sh points the game at Overtime's server, patches.py applies Overtime's patch set,
 # and the game signs in with the player's ShadNet account (the launcher keeps the password as "plain:").
-if s.get('online_mode') == 'overtime':
+if s.get('online_mode') == 'overtime' and os.environ.get('BB_PLAY_OFFLINE') != '1':
     out['BB_ONLINE_PROFILE'] = 'overtime'
     if s.get('shadnet_id'): out['BB_SHADNET_ID'] = s['shadnet_id']
     if s.get('shadnet_password', '').startswith('plain:'): out['BB_SHADNET_PASSWORD'] = s['shadnet_password'][6:]
-out['BB_NEO'] = '1' if s.get('neo') == '1' else '0'
+# The size the game draws at (as NHL19.exe): 900p the PS4's, 1080p the PS4 Pro's, 1440p and 4K a patch
+# (patches/NHL19-Resolution.xml, applied by patches.py for BB_RENDER) that needs more memory.
+render = s.get('render') or ('1080' if s.get('neo') == '1' else '900')  # neo=: before v0.4.4
+patched = {'1440': '2560x1440', '2160': '3840x2160'}.get(render)
+out['BB_NEO'] = '1' if render == '1080' else '0'
+if patched: out['BB_RENDER'], out['BB_DMEM_MB'] = render, '9216'
 if s.get('fps_limit'): out['BB_FPS_LIMIT'] = s['fps_limit']
 out['BB_PRESENT_MODE'] = pick('present_mode', ['Mailbox', 'Fifo', 'Immediate'], 1)
-w, h = pick('resolution', [('1280', '720'), ('1920', '1080')], 1)
-out['BB_INTERNAL_WIDTH'], out['BB_INTERNAL_HEIGHT'] = w, h
-size = pick('display', ['', '1920x1080', '2560x1440', '3840x2160'], 0)
+out['BB_INTERNAL_WIDTH'], out['BB_INTERNAL_HEIGHT'] = '1920', '1080'
+size = pick('display', ['', '1920x1080', '2560x1440', '3840x2160'], 0) or patched
 if size: out['BB_WINDOW_SIZE'] = size
 out['BB_FSR1'] = '1' if s.get('upscaler') in ('1', '2') else '0'  # 2: v0.4.3's "FSR 3.1", which never started
 sharp = pick('sharpness', ['2000', '1000', '500', '200'], 2)  # Off, Low, Medium, High

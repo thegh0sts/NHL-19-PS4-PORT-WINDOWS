@@ -16,6 +16,10 @@ illusionyy/PS-Game-Patch) and any folder named with --patches-dir. A patch is ap
 in-game menu or the launcher turned its bbport.ini key on (GAME_PATCH_KEYS), when patches.json
 lists it under "enabled", or when its file marks it isEnabled and patches.json does not disable it.
 
+BB_RENDER=1440 or 2160 (the launcher's Game resolution) adds that size's patch (RENDER_PATCHES) to the
+ones chosen; Overtime online allows it. A line with Empty="true" (added code) is written only where the
+executable has nothing: one value of 0x00, 0x90 or 0xCC.
+
 Overtime online (--profile overtime, or BB_ONLINE_PROFILE=overtime): the patch set Puck Peak Overtime's
 players run (OVERTIME_ONLINE_PATCHES) is applied whole, or nothing starts: a missing or failing patch
 is an error, not a skipped patch. Of the launcher's own choices only patches that stay on this PC
@@ -72,6 +76,8 @@ OVERTIME_LOCAL_ONLY=('Resolution 2560x1440 (Kravickas)','Resolution 1280x720 (Kr
                      '60 FPS replays (Kravickas)','BAP32: Seattle in Be a Pro',
                      'T1: not-found check on the Threes unlock lookup','WoC: every customization item unlocked',
                      'Ones: two players can start a match','C32: 32 clubs in Classic Franchise and Season')
+RENDER_PATCHES={'1440':'NHL19-Resolution.xml/Resolution 2560x1440 (Kravickas)',
+                '2160':'NHL19-Resolution.xml/Resolution 3840x2160 (Kravickas)'}
 # NHL 19 1.60 host strings (address -> characters it holds before the NUL): the Blaze redirector
 # host, then the Nucleus accounts, gateway and sign-in base URLs.
 OVERTIME_REDIRECTOR_SLOT=('0x51DCCFF',29)
@@ -188,6 +194,9 @@ def external_selection(found, config, ini=None):
     if config and Path(config).is_file():
         settings=json.loads(Path(config).read_text())
     enabled,disabled=set(settings.get('enabled',[])),set(settings.get('disabled',[]))
+    render=RENDER_PATCHES.get(os.environ.get('BB_RENDER',''))
+    if render:
+        enabled-=set(RENDER_PATCHES.values()); enabled.add(render); disabled.discard(render)
     for key,patch in GAME_PATCH_KEYS.items():
         if (ini or {}).get(key)=='1': enabled.add(patch); disabled.discard(patch)
     return [(key,path,meta) for key,path,meta in found
@@ -242,6 +251,14 @@ def set_overtime_host(selected, host, nucleus_url=None):
             line.set('Value',(text.encode('ascii')+b'\0').hex().upper())
 
 
+def image_bytes(elf, offset, count):
+    """What the image holds at offset (zeros where a segment has no bytes in the file)."""
+    out=bytearray(count)
+    for start,pos,size in load_segments(elf):
+        for i in range(max(start,offset),min(start+size,offset+count)): out[i-offset]=elf[pos+i-start]
+    return bytes(out)
+
+
 def compile_external(selected, segments, elf=None, strict=False):
     """Writes of the selected patches; a patch with unsupported lines is skipped whole (strict: a
     ValueError instead). elf (the eboot.elf bytes) is needed for lines with a Signature."""
@@ -259,6 +276,11 @@ def compile_external(selected, segments, elf=None, strict=False):
                     offset=moved
                 if not any(start<=offset and offset+len(data)<=end for start,end in segments):
                     raise ValueError(f'address {line.get("Address")} is outside the eboot')
+                if line.get('Empty','false').lower()=='true':
+                    if elf is None: raise ValueError('Empty without the executable')
+                    there=image_bytes(elf,offset,len(data))
+                    if len(set(there))!=1 or there[0] not in (0x00,0x90,0xCC):
+                        raise ValueError(f'the place for added code at {line.get("Address")} is in use')
                 ours.append((offset,data))
         except ValueError as error:
             if strict: raise ValueError(f'{key}: {error}') from None

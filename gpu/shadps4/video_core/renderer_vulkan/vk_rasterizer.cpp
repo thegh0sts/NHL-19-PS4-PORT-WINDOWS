@@ -17,6 +17,7 @@
 #include "bbport_timeline.h"
 #include "bbport_sections.h"
 #include "bbport_ce_stats.h"
+#include "bbport_settings.h"
 #include "bbport_toggles.h"
 #include "bbport_backports.h"
 #include "bbport_write_log.h"
@@ -667,6 +668,27 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
         const auto& vp = regs.viewports[0];
         camera_motion->OnGBufferPass(db_desc.first, vp.xscale < 0.0f ? -1.0f : 1.0f,
                                      vp.yscale < 0.0f ? -1.0f : 1.0f);
+    }
+    // NHL 19: the scene is drawn forward; its camera is found with the draw's constants
+    // (BindBuffers). Only with the upscaler on.
+    forward_scene_draw = false;
+    if (camera_motion->ForwardScene() && db_desc.first &&
+        BbSettings::Get().upscaler != BbSettings::UpscalerOff &&
+        std::popcount(key.mrt_mask) <= 1) {
+        const auto& depth = texture_cache.GetImage(db_desc.first);
+        const auto* color =
+            cb_descs[0].first ? &texture_cache.GetImage(cb_descs[0].first) : nullptr;
+        const bool scene_color =
+            color && color->info.pixel_format == vk::Format::eB10G11R11UfloatPack32 &&
+            color->info.size.width == depth.info.size.width &&
+            color->info.size.height == depth.info.size.height;
+        // Full-size (900p, or 1080p in PS4 Pro mode): not the half-size reflection.
+        forward_scene_draw = depth.info.pixel_format == vk::Format::eD32SfloatS8Uint &&
+                             depth.info.size.width >= 1280 && depth.info.num_samples == 1 &&
+                             (!color || scene_color);
+        if (scene_color && db_desc.first == camera_motion->Depth()) {
+            upscaler->OnSceneColor(cb_descs[0].first);
+        }
     }
     if (upscaler->Enabled() && cb_descs[0].first) {
         upscaler->OnColorTarget(cb_descs[0].first);
@@ -1662,12 +1684,14 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (camera_motion->Enabled() && regs.color_buffers[0] &&
         FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address())) {
         scene_started = false;
-        camera_motion->OnDisplayPass(cb_descs[0].first);
-        if (upscaler->OnFrameStart()) {
-            object_motion->InvalidateHistory();
-            camera_motion->InvalidateHistory();
+        if (!camera_motion->ForwardScene()) {
+            camera_motion->OnDisplayPass(cb_descs[0].first);
+            if (upscaler->OnFrameStart()) {
+                object_motion->InvalidateHistory();
+                camera_motion->InvalidateHistory();
+            }
+            camera_motion->SetJitter(upscaler->Jitter());
         }
-        camera_motion->SetJitter(upscaler->Jitter());
         object_motion->OnFrameStart();
         NoteFrameStart();
         static const char* scene_debug = std::getenv("BB_SCENE_DEBUG");
@@ -2026,6 +2050,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     buffer_cache.NewPacket();
     FrameCapture::Poll();
     gbuffer_draw = false;
+    forward_scene_draw = false;
 
     scheduler.PopPendingOperations();
 
@@ -2043,6 +2068,14 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     };
     if (upscaler->Enabled()) {
         upscaler->OnDispatch(cs.pgm_hash);
+        if (camera_motion->ForwardScene() && upscaler->IsTrigger(cs.pgm_hash)) {
+            // The scene is finished: the next one gets the next jitter and camera.
+            camera_motion->OnDisplayPass({});
+            if (upscaler->OnFrameStart()) {
+                camera_motion->InvalidateHistory();
+            }
+            camera_motion->SetJitter(upscaler->Jitter());
+        }
     }
     bool hle;
     {
@@ -2933,6 +2966,21 @@ void TraceShaderBinding(const Shader::Info& stage, VAddr addr, u64 size, bool wr
 }
 } // namespace
 
+void Rasterizer::OnForwardConstants(const float* data, u64 ring_offset) {
+    // The same bytes bound again (BB_RING_REUSE): read once per frame, the ring is slow to read.
+    if (ring_offset != ~0ull && ring_offset == forward_camera_offset &&
+        db_desc.first == camera_motion->Depth()) {
+        return;
+    }
+    forward_camera_offset = ring_offset;
+    std::array<float, 32> camera;
+    std::memcpy(camera.data(), data, sizeof(camera));
+    const auto& viewport = Regs().viewports[0];
+    camera_motion->OnForwardConstants(camera.data(), db_desc.first,
+                                      viewport.xscale < 0.0f ? -1.0f : 1.0f,
+                                      viewport.yscale < 0.0f ? -1.0f : 1.0f);
+}
+
 void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,
                              Shader::Backend::Bindings& binding,
                              Shader::PushData& push_data, u32& write_index) {
@@ -2947,6 +2995,16 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 if (ring->size == 864 && gbuffer_draw &&
                     memory->IsValidGpuMapping(ring->address, 0)) {
                     camera_motion->OnConstants(reinterpret_cast<const float*>(ring->address));
+                }
+                // Frame capture: the constants copied into the ring (the camera is among them).
+                if (FrameCapture::Active() && ring->size != 0) {
+                    FrameCapture::Buffer(stage.pgm_hash, binding.buffer, ring->address,
+                                         constant_ring->Data(ring->offset), ring->size);
+                }
+                if (ring->size == 544 && forward_scene_draw) {
+                    OnForwardConstants(
+                        reinterpret_cast<const float*>(constant_ring->Data(ring->offset)),
+                        ring->offset);
                 }
                 push_data.AddOffset(binding.buffer, 0);
             }
@@ -3008,6 +3066,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
             if (vsharp.GetSize() == 864 && gbuffer_draw &&
                 memory->IsValidGpuMapping(vsharp.base_address, 0)) {
                 camera_motion->OnConstants(reinterpret_cast<const float*>(vsharp.base_address));
+            }
+            if (vsharp.GetSize() == 544 && forward_scene_draw &&
+                memory->IsValidGpuMapping(vsharp.base_address, 0)) {
+                OnForwardConstants(reinterpret_cast<const float*>(vsharp.base_address), ~0ull);
             }
             // Object motion research: the vertex shader buffers of G-buffer draws.
             if (FrameCapture::Active() && gbuffer_draw && stage.sw_stage == Shader::SwStage::Vertex &&

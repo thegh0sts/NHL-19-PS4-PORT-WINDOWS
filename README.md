@@ -50,10 +50,13 @@ Found a problem? See [Reporting problems](#reporting-problems).
 - **Launcher** (`NHL19.exe`) that sets everything up and starts the game:
   - checks your game folder, and merges a base game and update dumped separately
   - game language, controller for player 1, player name
-  - video: output 720p or 1080p, window or screen size, FSR 1.0 upscaling with sharpening, FPS
-    limit, presentation mode, fullscreen, FPS counter, PS4 Pro mode
+  - video: game resolution 900p, 1080p, 1440p or 4K, window or screen size, FSR 1.0 upscaling with
+    sharpening, FPS limit, presentation mode, fullscreen, FPS counter
   - developer switches (frame statistics, Vulkan validation, shader cache, logs)
   - a Steam shortcut, and `--play` to start without the window
+- **A new launcher** (`bin\NHL19Launcher.exe`) with the same settings plus settings profiles,
+  trophies, save backups and themes (see [The new launcher](#the-new-launcher))
+- **Native 1440p and 4K**: the game itself draws the bigger picture, menus included. Nothing is upscaled
 - **In-game overlay** (Insert, or L3+R3 on a controller) to change settings while you play
 - **Hold ○ for 2 seconds** on any screen to quit the game (✕ yes, ○ no)
 - The NHL 19 graphics settings that fix black 3D and shaking jerseys, applied for you
@@ -64,6 +67,20 @@ Found a problem? See [Reporting problems](#reporting-problems).
 - A CPU from Intel Haswell (4th generation Core) or newer, or any AMD Ryzen
 - A GPU with Vulkan 1.3 support and an up-to-date driver
 - Your PS4 dump of *NHL 19*: the base game and update **1.60**
+- For 1440p and 4K: a strong graphics card, and about 4 GB more free memory than at 900p
+
+### Game resolution
+
+| Setting | The game draws | Notes |
+|---|---|---|
+| 900p | 1600x900, with 1080p menus | The PS4's own size and the default |
+| 1080p | 1920x1080 | The PS4 Pro's size |
+| 1440p | 2560x1440 | A patch by [Kravickas](https://github.com/Kravickas/ps4_cheats), applied by the launcher |
+| 4K | 3840x2160 | The same |
+
+On the test PC (RTX 4080 SUPER) all of them hold 60 FPS in matches. If the game stutters or doesn't
+start at 1440p or 4K, choose a smaller size. FSR 1.0 and Sharpening only do something when the display
+size is larger than the game's picture.
 
 ### Supported version
 
@@ -168,21 +185,31 @@ from anyone who tries them are very welcome. See
 
 - Same game fixes and settings as the Windows version, and the AMD-only instruction emulation for
   Intel CPUs. Red-zone protection isn't needed: Linux leaves the stack's red zone alone.
-- The launcher window opens when the AppImage starts: the same new launcher that is in testing on
-  Windows (see below). `nhl19.sh --play` plays without it.
+- The launcher window opens when the AppImage starts: the same new launcher as on Windows (see
+  below). `nhl19.sh --play` plays without it.
 - A test build is made by pushing a tag like `v0.2.1-linux-test1`: the workflow builds it and
   publishes a pre-release with `docs/release-notes/linux-test.md` as its notes. The workflow can
   also be run by hand (Actions > linux > Run workflow) to get the files without a release.
 
-## The new launcher (testing)
+## The new launcher
 
-A new launcher window, made with SDL3 and Dear ImGui like the in-game menu, works the same on
-Windows and Linux and with a mouse, a keyboard or a controller (Steam Deck included):
-`launcher/imgui`. It shows the game folder with a check of what's in it, the settings in four tabs,
-and Play. It shares its settings with `NHL19.exe` (`sacredfire.ini` in the data folder), and Play
-starts `NHL19.exe --play` (on Linux `nhl19.sh --play`), so the game starts exactly as from the
-current launcher. On Windows it's `bin\NHL19Launcher.exe` while it's tested; `NHL19.exe` stays the
-main launcher until it can replace it.
+`bin\NHL19Launcher.exe` on Windows, and the window that opens on Linux. It works with a mouse, a
+keyboard or a controller, and shares its settings with `NHL19.exe`, so you can use either one.
+
+- **Settings** in six tabs, with a search, marks on what you've changed, and an explanation of the
+  setting you point at
+- **Settings profiles**, for example one for the TV and one for the desk
+- **Trophies** you've unlocked, with the game's own pictures. Their names need your own PS4 trophy key:
+  the launcher finds the one you've set in shadPS4, or you can add it on the page. It stays on your PC
+- **Saves**: back them up, one or all, and restore them
+- Six themes, each light and dark
+- **Play offline this time**, **Add to Steam** (Windows) and **Open logs** in the menu beside Play
+
+`NHL19.exe` is still included, and still needed for two things: changing controller buttons and keys,
+and installing updates (the new launcher only tells you about them).
+
+The code is in `launcher/imgui` (SDL3 and Dear ImGui, like the in-game menu). Play starts
+`NHL19.exe --play` (on Linux `nhl19.sh --play`), so the game starts the same from both.
 
 ## Release layout
 
@@ -190,7 +217,7 @@ main launcher until it can replace it.
 NHL19Native\
   NHL19.exe             start here (the launcher)
   bin\                  sacredfire-game.exe (the loader), bb-gpu-capabilities.exe and their DLLs;
-                        NHL19Launcher.exe, the new launcher window being tested
+                        NHL19Launcher.exe, the new launcher
   python\               embedded Python, used to prepare the game
   scripts\  tools\      the preparation scripts
   patches\              game patches
@@ -311,11 +338,20 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 
 ## Version history
 
+### v0.4.4 (2026-12-23)
+
+- **Native 1440p and 4K**: Game resolution is now 900p, 1080p, 1440p or 4K, and the game itself draws
+  that size, menus included. 1440p and 4K use a patch by Kravickas
+- PS4 Pro mode is now simply Game resolution **1080p**. If you had it on, you start at 1080p
+- **New launcher** (`bin\NHL19Launcher.exe`): tabs across the top, settings profiles, trophies, save
+  backups, a search and six themes. `NHL19.exe` is still there (see [The new launcher](#the-new-launcher))
+- `NHL19.exe --play --offline` plays without the online mode this once; `--add-to-steam` adds the shortcut
+
 ### v0.4.3 (2026-12-22, withdrawn)
 
 - Withdrawn the same day: its new option, AMD FSR 3.1, never started in the game and only turned
   FSR 1.0 off. If you have v0.4.3, set Upscaling to FSR 1.0; everything else is as in v0.4.2
-- NHL 19 renders at 1080p even in PS4 Pro mode (checked): no native 1440p
+- NHL 19's own largest size is 1080p, in PS4 Pro mode (v0.4.4 adds native 1440p and 4K with a patch)
 
 ### v0.4.2 (2026-12-09)
 
@@ -385,7 +421,7 @@ can't be shared. Saves are fine to share: they hold only your progress and setti
 - Fixed a crash when the game's watchdog (HangMonitor) notices a slow thread: it read that
   thread's stack at the wrong address, because the port didn't report where thread stacks are
   (found in the NHL 21 port, which shares this code)
-- New launcher window in testing, `bin\NHL19Launcher.exe` (see [The new launcher](#the-new-launcher-testing)):
+- New launcher window in testing, `bin\NHL19Launcher.exe` (see [The new launcher](#the-new-launcher)):
   same settings as `NHL19.exe`, and Play starts `NHL19.exe --play`
 - Linux test builds (AppImage and tar.gz) as separate pre-releases
 
@@ -486,7 +522,8 @@ This port is built on the work of:
   online server this port plays on, and NHL 19 game-fix and online patches. **Matus Riedl**
   ([MatusRiedl](https://github.com/MatusRiedl)) added Overtime online play to this port: ShadNet
   sign-in, TLS, shadPS4-matching math and the launcher's Overtime mode
-- SDL3, Dear ImGui, Vulkan, Zydis, xxHash, fmt, sirit, LibAtrac9, miniz, AMD FidelityFX FSR and
+- **[Kravickas](https://github.com/Kravickas/ps4_cheats)**: the 1440p, 4K and 60 FPS replay patches
+- SDL3, Dear ImGui, stb_image, Vulkan, Zydis, xxHash, fmt, sirit, LibAtrac9, miniz, AMD FidelityFX FSR and
   others: see [`licenses/`](licenses/)
 
 ## Licence

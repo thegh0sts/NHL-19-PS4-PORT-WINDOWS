@@ -16,7 +16,9 @@ source and tool). This file lists what the archive contains besides SacredFire's
 | Dear ImGui | bin/sacredfire-game.exe | MIT | Dear-ImGui-LICENSE.txt |
 | FSR-Vulkan (FireBurn) and AMD FidelityFX SDK | bin/sacredfire-game.exe (upscalers, off by default) | MIT | fsr-vulkan LICENSE |
 | LibAtrac9 | bin/sacredfire-game.exe (audio decoding) | MIT | LibAtrac9-LICENSE |
-| DejaVu fonts | bin/sacredfire-game.exe (in-game menu font), the launcher window (DejaVu Sans and Sans Bold) | Bitstream Vera / public domain | dejavu-fonts.github.io |
+| DejaVu fonts | bin/sacredfire-game.exe (in-game menu font) | Bitstream Vera / public domain | dejavu-fonts.github.io |
+| Inter, Barlow Condensed (subsets) | bin/NHL19Launcher.exe | SIL Open Font License 1.1 | OFL-Inter.txt, OFL-BarlowCondensed.txt |
+| stb_image (Sean Barrett) | bin/NHL19Launcher.exe (trophy pictures) | MIT / public domain | github.com/nothings/stb |
 | SDL3 | bin/SDL3.dll | Zlib | SDL3-LICENSE.txt |
 | fmt | bin/sacredfire-game.exe | MIT | fmt-LICENSE.txt |
 | xxHash | bin/sacredfire-game.exe | BSD-2-Clause | xxHash-LICENSE.txt |
@@ -31,6 +33,7 @@ source and tool). This file lists what the archive contains besides SacredFire's
 | libc++, libc++abi, libunwind (LLVM), mingw-w64 CRT and winpthreads | bin/libc++.dll, bin/libunwind.dll, bin/libwinpthread-1.dll, startup code in every .exe | Apache-2.0 with LLVM exception; mingw-w64: ZPL/public domain, winpthreads: MIT | llvm-mingw-LICENSE.txt |
 | Python (embeddable package) | python/ | PSF-2.0 | Python-LICENSE.txt |
 | Game patches by illusion and TroyWarez (illusionyy/PS-Game-Patch) | patches/CrashTeamRacing.xml | community patches, attribution kept | github.com/illusionyy/PS-Game-Patch |
+| Game patches by Kravickas (Kravickas/ps4_cheats) | patches/NHL19-Resolution.xml, patches/NHL19-Overtime.xml (60 FPS replays) | community patches, attribution kept | github.com/Kravickas/ps4_cheats |
 
 Not in the archive: vulkan-1.dll (part of your graphics driver), the Universal C Runtime
 (part of Windows 10), any game file. SacredFire is not affiliated with Sony Interactive

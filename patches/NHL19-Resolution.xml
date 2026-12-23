@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NHL 19 above 1080p: "Resolution 2560x1440 / 3840x2160" by Kravickas
+  (github.com/Kravickas/ps4_cheats, PATCHES/NHL19.xml, CUSA11116 v1.60). The launcher's Game resolution
+  turns one on (BB_RENDER, scripts/patches.py). Tested in the port on 2026-12-23 (4080 Super, 60 FPS): the
+  scene, the menus and the picture sent to the screen all have the size. Addresses are eboot vaddr + 0x400000.
+  The first two lines replace the game's own two sizes, 1600x900 (PS4) and 1920x1080 (PS4 Pro); 0x5736EA jumps
+  to a cave at 0x4E35077 that doubles memory requests of 1 GiB and more, so the game needs more direct memory
+  (BB_DMEM_MB=9216). The signatures are ours (the opcodes the patch keeps, and the two instructions the cave
+  repeats): another build is skipped, not broken. The names are the ones Overtime leaves out of its netplay fingerprint.
+-->
+<Patch>
+  <TitleID>
+    <ID>CUSA11116</ID>
+    <ID>CUSA11126</ID>
+  </TitleID>
+  <Metadata Name="Resolution 2560x1440 (Kravickas)" AppVer="01.60" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x2D3BD70" Relocate="false"
+            Signature="B8 ?? ?? ?? ?? BA ?? ?? ?? ?? B9 ?? ?? ?? ?? BE ?? ?? ?? ??"
+            Value="B8000A0000BA000A0000B9A0050000BEA0050000"/>
+      <Line Type="bytes" Address="0x2D3BDAA" Relocate="false" Signature="41 C7 45 58 ?? ?? ?? ??" Value="41C74558000A0000"/>
+      <Line Type="bytes" Address="0x5736EA" Relocate="false" Signature="49 8B 0E 48 3B 4D E8" Value="E988198C049090"/>
+      <Line Type="bytes" Address="0x4E35077" Empty="true" Value="483D00000040721348B90000C090000000004839C8740448C1E001498B0E483B4DE8E953E673FB"/>
+    </PatchList>
+  </Metadata>
+  <Metadata Name="Resolution 3840x2160 (Kravickas)" AppVer="01.60" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x2D3BD70" Relocate="false"
+            Signature="B8 ?? ?? ?? ?? BA ?? ?? ?? ?? B9 ?? ?? ?? ?? BE ?? ?? ?? ??"
+            Value="B8000F0000BA000F0000B970080000BE70080000"/>
+      <Line Type="bytes" Address="0x2D3BDAA" Relocate="false" Signature="41 C7 45 58 ?? ?? ?? ??" Value="41C74558000F0000"/>
+      <Line Type="bytes" Address="0x5736EA" Relocate="false" Signature="49 8B 0E 48 3B 4D E8" Value="E988198C049090"/>
+      <Line Type="bytes" Address="0x4E35077" Empty="true" Value="483D00000040721348B90000C090000000004839C8740448C1E001498B0E483B4DE8E953E673FB"/>
+    </PatchList>
+  </Metadata>
+</Patch>

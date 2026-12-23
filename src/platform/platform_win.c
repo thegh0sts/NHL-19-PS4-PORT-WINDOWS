@@ -749,6 +749,25 @@ static void report_appearance_pool(const CONTEXT *c) {
         node = fields[0];
     }
 }
+/* Return addresses into this program found on the faulting thread's stack, newest first: which of
+ * our functions called into a driver that crashed (its frames keep no frame pointers, so the rbp
+ * chain ends there). A value counts when a call instruction ends right before it; leftovers of
+ * earlier calls can be among them. */
+static void report_stack_callers(const CONTEXT *c) {
+    const unsigned char *exe = (const unsigned char *)GetModuleHandleA(NULL);
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(exe + ((const IMAGE_DOS_HEADER *)exe)->e_lfanew);
+    const uintptr_t base = (uintptr_t)exe, size = nt->OptionalHeader.SizeOfImage;
+    int found = 0;
+    for (uintptr_t at = (uintptr_t)c->Rsp & ~(uintptr_t)7, end = at + 0x8000; at < end && found < 32; at += 8) {
+        uintptr_t value;
+        unsigned char code[7];
+        if (!platform_safe_read(at, &value, sizeof(value))) break;
+        if (value - base >= size || value - base < 16 || !platform_safe_read(value - 7, code, sizeof(code))) continue;
+        if (code[2] != 0xe8 && !(code[5] == 0xff && (code[6] & 0x38) == 0x10) && !(code[4] == 0xff && (code[5] & 0x38) == 0x10) &&
+            !(code[1] == 0xff && (code[2] & 0x38) == 0x10) && !(code[0] == 0xff && (code[1] & 0x38) == 0x10)) continue;
+        fprintf(stderr, "  caller %d: program+0x%" PRIxPTR "\n", found++, value - base);
+    }
+}
 static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     if (InterlockedExchange(&fatal_reported, 1)) { Sleep(INFINITE); }
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
@@ -778,6 +797,7 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
         fprintf(stderr, "  #%d %s\n", depth, where);
         rbp = frame[0];
     }
+    report_stack_callers(c);
     fflush(NULL);
     TerminateProcess(GetCurrentProcess(), 3);
     return EXCEPTION_CONTINUE_SEARCH;

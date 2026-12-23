@@ -445,6 +445,10 @@ private:
     bool motion_draw = false;
     u64 motion_geometry{};    ///< vertex-stream identity of the current direct draw
     bool gbuffer_draw = false;
+    /// NHL 19: a draw into the scene's depth, whose constants may hold the camera.
+    bool forward_scene_draw = false;
+    u64 forward_camera_offset = ~0ull; ///< constant ring offset of the last camera read
+    void OnForwardConstants(const float* data, u64 ring_offset);
     std::unique_ptr<TemporalUpscaler> upscaler; // bbport: FSR (docs/upscaler.md)
     std::array<float, 2> draw_jitter{};         ///< viewport offset of the current draw, pixels
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into the upscaler's output-size images
