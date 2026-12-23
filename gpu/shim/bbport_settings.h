@@ -81,6 +81,8 @@ struct Values {
     std::atomic<float> reactive_max{0.9f};
     std::atomic<int> debug_view{DebugNone};
     std::atomic<bool> show_fps{false};
+    /// The box behind the counter: percent, 0 none to 100 solid (bbport.ini fps_box).
+    std::atomic<int> fps_box{80};
     /// UFC-82: the toast when a trophy unlocks (bbport.ini trophy_notifications).
     std::atomic<bool> trophy_notifications{true};
     /// The settings menu's position (fraction of the screen), -1 until it is moved.

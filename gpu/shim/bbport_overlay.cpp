@@ -2,6 +2,7 @@
 #include "bbport_overlay.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,7 +16,10 @@
 #include <SDL3/SDL.h>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include "bbport_counter.h"
 #include "bbport_settings.h"
+#include "core/debug_state.h"
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (the trophy icons)
 #include "imgui_impl_vulkan.h"
@@ -25,7 +29,17 @@
 // UFC-72 (runtime_pad.c): the gamepad a player has now.
 extern "C" void runtime_pad_player_name(int user, char* out, std::size_t size);
 
-// DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license).
+// DejaVu Sans (Cyrillic), embedded (third_party/fonts, Bitstream Vera license), and the FPS counter's
+// fonts, the launcher's (launcher/imgui/fonts, SIL Open Font License).
+#ifdef _WIN32
+#define BB_FONT_HIDDEN(name)
+#else
+#define BB_FONT_HIDDEN(name) ".hidden " name "\n"
+#endif
+#define BB_COUNTER_FONT(name, file)                                                                \
+    ".balign 16\n" BB_FONT_HIDDEN(name) ".global " name "\n" name ":\n"                            \
+    ".incbin \"" BB_COUNTER_FONT_DIR "/" file "\"\n" BB_FONT_HIDDEN(name "_end") ".global " name     \
+    "_end\n" name "_end:\n"
 #ifdef _WIN32
 // sacredfire: COFF has no .hidden/.previous and names the read-only data section .rdata.
 asm(".section .rdata,\"dr\"\n"
@@ -35,6 +49,9 @@ asm(".section .rdata,\"dr\"\n"
     ".incbin \"" BB_FONT_PATH "\"\n"
     ".global bb_font_ttf_end\n"
     "bb_font_ttf_end:\n"
+    BB_COUNTER_FONT("bb_counter_number", "BarlowCondensed-ExtraBoldItalic.ttf")
+    BB_COUNTER_FONT("bb_counter_title", "BarlowCondensed-Bold.ttf")
+    BB_COUNTER_FONT("bb_counter_text", "Inter-SemiBold.ttf")
     ".text\n");
 #else
 asm(".section .rodata\n"
@@ -46,12 +63,21 @@ asm(".section .rodata\n"
     ".hidden bb_font_ttf_end\n"
     ".global bb_font_ttf_end\n"
     "bb_font_ttf_end:\n"
+    BB_COUNTER_FONT("bb_counter_number", "BarlowCondensed-ExtraBoldItalic.ttf")
+    BB_COUNTER_FONT("bb_counter_title", "BarlowCondensed-Bold.ttf")
+    BB_COUNTER_FONT("bb_counter_text", "Inter-SemiBold.ttf")
     ".previous\n");
 #endif
 extern "C" const unsigned char bb_font_ttf[];
 extern "C" const unsigned char bb_font_ttf_end[];
+extern "C" const unsigned char bb_counter_number[], bb_counter_number_end[], bb_counter_title[],
+    bb_counter_title_end[], bb_counter_text[], bb_counter_text_end[];
 
 extern "C" void runtime_restart(void); // bb-probe (probe.c)
+
+namespace BbCounter {
+float ProcessorLoad(); // bbport_counter.cpp
+}
 
 namespace BbOverlay {
 
@@ -115,6 +141,12 @@ std::unordered_map<int, ImTextureData*> toast_icons;
 // Present rate for the FPS counter.
 std::chrono::steady_clock::time_point last_present{};
 float frame_ms_avg = 0.0f;
+// The counter's card (bbport_counter.h): the last frame times, and the numbers read twice a second.
+constexpr ImU32 CounterAccent = IM_COL32(255, 122, 0, 255); // the launcher's orange
+std::array<float, 60> frame_times{};
+std::size_t frame_time_next = 0;
+BbCounter::Fonts counter_fonts{};
+const Vulkan::Instance* counter_instance = nullptr;
 
 float PixelDensity(SDL_WindowID id);
 
@@ -650,6 +682,15 @@ void Menu() {
 
     ImGui::SeparatorText(BbSettings::MenuText("Other", "Прочее"));
     Checkbox(BbSettings::MenuText("FPS counter in corner", "Счётчик FPS в углу"), s.show_fps);
+    if (s.show_fps) {
+        int box = s.fps_box;
+        Store(s.fps_box, std::clamp(box, 0, 100),
+              ImGui::SliderInt(BbSettings::MenuText("FPS box opacity", "Непрозрачность рамки FPS"), &box, 0, 100, "%d%%"));
+        Hint(BbSettings::MenuText("How solid the box behind the FPS counter is. 0%: only the numbers. The counter shows at "
+                                  "the top right while this menu is open.",
+                                  "Насколько плотна рамка за счётчиком FPS. 0%: только цифры. Пока меню открыто, счётчик "
+                                  "показан справа вверху."));
+    }
     Checkbox(BbSettings::MenuText("Trophy notifications", "Уведомления о трофеях"), s.trophy_notifications);
     Hint(BbSettings::MenuText("Unlocked trophies are saved to trophies.json either way.",
                               "Полученные трофеи сохраняются в trophies.json в любом случае."));
@@ -690,27 +731,72 @@ void Menu() {
     }
 }
 
+// The size the game draws its scene at: 1440p or 4K when the patch for it is in (the whole picture has that
+// size then), else the PS4 Pro's 1080p or the PS4's 900p, which the game itself scales to its 1080p picture.
+int RenderHeight(int picture) {
+    static const int patched = [] {
+        const char* env = std::getenv("BB_RENDER");
+        return env ? std::atoi(env) : 0;
+    }();
+    static const bool pro = [] {
+        const char* env = std::getenv("BB_NEO");
+        return env && std::atoi(env) != 0;
+    }();
+    return patched != 0 && picture == patched ? patched : pro ? 1080 : 900;
+}
+
 void FpsCounter() {
+    // Read twice a second: numbers that change every frame can't be read.
+    static BbCounter::Data shown;
+    static char clock[8] = "";
+    static std::chrono::steady_clock::time_point read_at{};
+    const auto now = std::chrono::steady_clock::now();
+    if (now - read_at >= std::chrono::milliseconds(500)) {
+        read_at = now;
+        shown.ms = frame_ms_avg;
+        shown.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
+        const std::time_t seconds = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &seconds);
+#else
+        localtime_r(&seconds, &local);
+#endif
+        std::strftime(clock, sizeof clock, "%H:%M", &local);
+        shown.clock = clock;
+        shown.cpu = BbCounter::ProcessorLoad();
+        if (counter_instance && counter_instance->CanReportMemoryUsage()) {
+            // The game's own use, of all the memory the card has.
+            static const float total = [] {
+                const auto memory = counter_instance->GetPhysicalDevice().getMemoryProperties();
+                u64 bytes = 0;
+                for (u32 i = 0; i < memory.memoryHeapCount; ++i) {
+                    if (memory.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) bytes += memory.memoryHeaps[i].size;
+                }
+                return float(double(bytes) / double(1ull << 30));
+            }();
+            shown.vram_gb = float(double(counter_instance->GetDeviceMemoryUsage()) / double(1ull << 30));
+            shown.vram_total_gb = total;
+        }
+    }
+    std::array<float, 60> history;
+    for (std::size_t i = 0; i < history.size(); ++i) {
+        history[i] = frame_times[(frame_time_next + i) % frame_times.size()];
+    }
+    shown.history = history.data();
+    shown.history_size = int(history.size());
+    const int picture = int(DebugState.picture_height.load()), window = int(DebugState.shown_height.load());
+    shown.render_height = picture ? RenderHeight(picture) : 0;
+    shown.output_height = window;
+    shown.box = float(BbSettings::Get().fps_box.load()) / 100.0f;
+    shown.scaler_accent = DebugState.is_using_fsr.load();
+    shown.scaler = shown.scaler_accent ? "FSR 1.0" : picture != window ? "BILINEAR" : nullptr;
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float pad = 12.0f * base_scale;
-    ImGui::SetNextWindowPos(
-        // ufc3: top-left corner
-        ImVec2(viewport->WorkPos.x + pad, viewport->WorkPos.y + pad),
-        ImGuiCond_Always, ImVec2(0.0f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.5f);
-    ImGui::Begin("##fps", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                     ImGuiWindowFlags_NoFocusOnAppearing);
-    const auto& s = BbSettings::Get();
-    ImGui::Text(BbSettings::MenuText("%.0f FPS  %.1f ms  %s", "%.0f FPS  %.1f мс  %s"),
-                frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f, frame_ms_avg,
-                s.upscaler == BbSettings::UpscalerFsr3     ? "FSR 3.1"
-                : s.upscaler == BbSettings::UpscalerFsr4   ? "FSR 4"
-                : s.upscaler == BbSettings::UpscalerFsr411 ? "FSR 4.1.1"
-                : s.upscaler == BbSettings::UpscalerTaa    ? "TAA"
-                                                           : "");
-    ImGui::End();
+    // ufc3: top-left corner; at the right beside the open menu, to show what its slider does
+    const float left = menu_open ? viewport->WorkSize.x - pad - BbCounter::Width * base_scale : pad;
+    BbCounter::Draw(ImGui::GetBackgroundDrawList(), ImVec2(viewport->WorkPos.x + left, viewport->WorkPos.y + pad),
+                    base_scale, counter_fonts, CounterAccent, shown);
 }
 
 void TextPrompt() {
@@ -881,6 +967,13 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(bb_font_ttf),
                                    int(bb_font_ttf_end - bb_font_ttf), 18.0f, &font_config);
+    const auto counter_font = [&](const unsigned char* data, const unsigned char* end) {
+        return io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(data), int(end - data), 18.0f, &font_config);
+    };
+    counter_fonts = {counter_font(bb_counter_number, bb_counter_number_end),
+                     counter_font(bb_counter_title, bb_counter_title_end),
+                     counter_font(bb_counter_text, bb_counter_text_end)};
+    counter_instance = &instance;
 
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
@@ -1124,6 +1217,8 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     last_present = now;
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
+        frame_times[frame_time_next] = ms;
+        frame_time_next = (frame_time_next + 1) % frame_times.size();
     }
     if (!Visible()) {
         return;
@@ -1147,7 +1242,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     if (menu_open) {
         Menu();
     }
-    if (BbSettings::Get().show_fps && !menu_open) {
+    if (BbSettings::Get().show_fps) {
         FpsCounter();
     }
     if (prompt_active && !menu_open) {

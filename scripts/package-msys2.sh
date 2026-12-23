@@ -54,8 +54,8 @@ rm -rf "$root/stage"
 mkdir -p "$stage/bin" "$stage/python" "$stage/share" "$stage/licenses" "$stage/tools"
 llvm-strip --strip-debug -o "$stage/$launcher_exe" "$root/bin/SacredFire.exe"
 for exe in sacredfire-game.exe bb-gpu-capabilities.exe; do llvm-strip --strip-debug -o "$stage/bin/$exe" "$root/bin/$exe"; done
-# The new launcher window (launcher/imgui): bin\NHL19Launcher.exe beside SDL3.dll; Play there starts
-# NHL19.exe --play. NHL19.exe stays the main launcher while the new one is tested.
+# The new launcher window (launcher/imgui): bin\NHL19Launcher.exe beside SDL3.dll; NHL19.exe
+# opens it, and Play there starts NHL19.exe --play. Without it NHL19.exe shows its own, older window.
 new_launcher=bin/${launcher_exe%.exe}Launcher.exe
 [[ -f $root/bin/nhl-launcher.exe ]] && llvm-strip --strip-debug -o "$stage/$new_launcher" "$root/bin/nhl-launcher.exe"
 

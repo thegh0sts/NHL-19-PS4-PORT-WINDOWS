@@ -54,10 +54,11 @@ Found a problem? See [Reporting problems](#reporting-problems).
     sharpening, FPS limit, presentation mode, fullscreen, FPS counter
   - developer switches (frame statistics, Vulkan validation, shader cache, logs)
   - a Steam shortcut, and `--play` to start without the window
-- **A new launcher** (`bin\NHL19Launcher.exe`) with the same settings plus settings profiles,
-  trophies, save backups and themes (see [The new launcher](#the-new-launcher))
+  - settings profiles, trophies, save backups and themes (see [The new launcher](#the-new-launcher))
 - **Native 1440p and 4K**: the game itself draws the bigger picture, menus included. Nothing is upscaled
 - **In-game overlay** (Insert, or L3+R3 on a controller) to change settings while you play
+- **FPS overlay** with frame time and its graph, the clock, graphics memory, processor load, and the
+  picture's size with what scales it. Turn it off, or set how solid its box is, in either menu
 - **Hold ○ for 2 seconds** on any screen to quit the game (✕ yes, ○ no)
 - The NHL 19 graphics settings that fix black 3D and shaking jerseys, applied for you
 
@@ -67,7 +68,8 @@ Found a problem? See [Reporting problems](#reporting-problems).
 - A CPU from Intel Haswell (4th generation Core) or newer, or any AMD Ryzen
 - A GPU with Vulkan 1.3 support and an up-to-date driver
 - Your PS4 dump of *NHL 19*: the base game and update **1.60**
-- For 1440p and 4K: a strong graphics card, and about 4 GB more free memory than at 900p
+- For 1440p and 4K: a strong graphics card with more than 4 GB of memory, and about 4 GB more free PC
+  memory than at 900p
 
 ### Game resolution
 
@@ -122,7 +124,8 @@ beside the program instead.
 
 ### Updating
 
-Unzip the new release over the old one, or into a new folder. Your settings and saves stay in
+Unzip the new release over the old one, or into a new folder. Or let the launcher do it: **Open the old
+launcher** (in the menu beside Play), then **Update and restart**. Your settings and saves stay in
 `%LOCALAPPDATA%\NHL19Native`.
 
 ## Online
@@ -137,9 +140,8 @@ shadPS4, and against other players of this port.
 1. **Get a ShadNet account.** ShadNet is shadPS4's free replacement for PSN, and Overtime uses it to
    sign players in. If you already play on shadPS4 with a ShadNet account, use that one. If not,
    create one in the Overtime app's Multiplayer tab or on the shadPS4 website.
-2. **Open `NHL19.exe`** and set **Online play** to **Overtime online**.
-3. **Enter your ShadNet ID and password** in the two fields that appear (they take the place of the
-   Join and Host address rows). The password is saved encrypted for your Windows user.
+2. **Open `NHL19.exe`**, go to **Settings > Online** and set **Online play** to **Overtime online**.
+3. **Enter your ShadNet ID and password** in the two fields that appear. The password is saved encrypted for your Windows user.
 4. **Press Play.** The launcher applies the patch set every Overtime player runs (matches only stay
    in step when both games run the same code), and the game signs you in to ShadNet.
 5. **In the game**, press X at the title screen, wait for it to connect to EA SPORTS, then go to
@@ -159,8 +161,7 @@ find opponents and get help with the server.
 
 ### Other ways to start it
 
-- **New launcher** (`bin\NHL19Launcher.exe`, and Linux): the **Online** tab has the same choice and
-  the same two fields.
+- **The old launcher**, and Linux: the **Online** tab has the same choice and the same two fields.
 - **From a `.bat` file**: set `BB_ONLINE_PROFILE=overtime`, `BB_SHADNET_ID` and
   `BB_SHADNET_PASSWORD` before starting `NHL19.exe`.
 - **Linux**: `nhl19.sh` uses the launcher's Online settings, or the same three variables, and stops
@@ -193,8 +194,8 @@ from anyone who tries them are very welcome. See
 
 ## The new launcher
 
-`bin\NHL19Launcher.exe` on Windows, and the window that opens on Linux. It works with a mouse, a
-keyboard or a controller, and shares its settings with `NHL19.exe`, so you can use either one.
+`NHL19.exe` opens it on Windows, and it's the window that opens on Linux. It works with a mouse, a
+keyboard or a controller.
 
 - **Settings** in six tabs, with a search, marks on what you've changed, and an explanation of the
   setting you point at
@@ -203,10 +204,12 @@ keyboard or a controller, and shares its settings with `NHL19.exe`, so you can u
   the launcher finds the one you've set in shadPS4, or you can add it on the page. It stays on your PC
 - **Saves**: back them up, one or all, and restore them
 - Six themes, each light and dark
-- **Play offline this time**, **Add to Steam** (Windows) and **Open logs** in the menu beside Play
+- **Play offline this time**, **Add to Steam** and **Open the old launcher** (Windows), and **Open logs** in
+  the menu beside Play
 
-`NHL19.exe` is still included, and still needed for two things: changing controller buttons and keys,
-and installing updates (the new launcher only tells you about them).
+The old launcher is still needed for two things: changing controller buttons and keys, and installing
+updates (the new launcher only tells you about them). `NHL19.exe --classic` opens it too, and it opens by
+itself if the new one can't start. Both share the same settings.
 
 The code is in `launcher/imgui` (SDL3 and Dear ImGui, like the in-game menu). Play starts
 `NHL19.exe --play` (on Linux `nhl19.sh --play`), so the game starts the same from both.
@@ -217,7 +220,7 @@ The code is in `launcher/imgui` (SDL3 and Dear ImGui, like the in-game menu). Pl
 NHL19Native\
   NHL19.exe             start here (the launcher)
   bin\                  sacredfire-game.exe (the loader), bb-gpu-capabilities.exe and their DLLs;
-                        NHL19Launcher.exe, the new launcher
+                        NHL19Launcher.exe, the launcher window that NHL19.exe opens
   python\               embedded Python, used to prepare the game
   scripts\  tools\      the preparation scripts
   patches\              game patches
@@ -337,6 +340,13 @@ Please don't attach game files or anything from the `out` folder: they're made f
 can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.4.5 (2026-12-23)
+
+- **New FPS overlay**: frame time graph, clock, graphics memory, processor load, and the picture's size
+  with what scales it. How solid its box is can be set
+- `NHL19.exe` opens the new launcher. The old one is in the menu beside Play, or `NHL19.exe --classic`
+- The launcher says that 1440p and 4K need a graphics card with more than 4 GB of memory
 
 ### v0.4.4 (2026-12-23)
 

@@ -13,7 +13,7 @@
 // a search and the profile, a side panel, and a bar with Play. Every choice is an option slider
 // (< value >: the arrows, a click, Enter / A or left / right on the d-pad change it); a mark
 // shows what differs from the defaults. Six themes, each light and dark (dark= in sacredfire.ini is
-// NHL19.exe's switch; the theme and the profile in use are in launcher.ini). Settings profiles are
+// the Windows launcher's switch; the theme and the profile in use are in launcher.ini). Settings profiles are
 // <data>/profiles/<name>.ini. Trophies reads what the game keeps (<data>/user/trophies.json, the game's
 // trophy00.trp: its pictures, and the names with the player's own trophy key); Saves lists
 // <data>/user/savedata and backs it up to <data>/save-backups.
@@ -45,6 +45,9 @@
 #define GAME_TITLE_ID_2 GAME_TITLE_ID
 #define GAME_REGION_2 GAME_REGION
 #endif
+#ifndef GAME_TITLES
+#define GAME_TITLES GAME_TITLE_ID
+#endif
 #ifndef GAME_UPDATE_SHORT
 #define GAME_UPDATE_SHORT GAME_UPDATE
 #endif
@@ -53,6 +56,18 @@
 #endif
 #ifndef GAME_REPO_URL
 #define GAME_REPO_URL "https://github.com/thegh0sts"
+#endif
+
+// What differs between the games, unless game.h says otherwise: online play, how many of the picture
+// sizes there are (900p, 1080p, and 1440p and 4K where the game has the patch), and the community link.
+#ifndef GAME_HAS_ONLINE
+#define GAME_HAS_ONLINE 0
+#endif
+#ifndef GAME_RENDER_CREDIT  // for the 1440p and 4K patch
+#define GAME_RENDER_CREDIT ""
+#endif
+#ifndef GAME_RENDERS
+#define GAME_RENDERS 2
 #endif
 
 #include <algorithm>
@@ -111,7 +126,7 @@ constexpr char kSep = '\\';
 constexpr char kSep = '/';
 #endif
 
-// ---- colours: six themes, each light and dark. Sacredfire's are NHL19.exe's (sacredfire_launcher.c,
+// ---- colours: six themes, each light and dark. Sacredfire's are the Windows launcher's (sacredfire_launcher.c,
 // palette_light / palette_dark); the text pairs of the others are 4.5:1 or better. ----
 ImVec4 Hex(unsigned rgb, float a = 1.0f) {
     return ImVec4(((rgb >> 16) & 255) / 255.0f, ((rgb >> 8) & 255) / 255.0f, (rgb & 255) / 255.0f, a);
@@ -125,6 +140,9 @@ struct Theme {
 };
 struct ThemeEntry { const char *id, *name, *note; Theme light, dark; };
 const ThemeEntry kThemes[] = {
+#ifdef GAME_THEME  // the game's own colours in place of the first theme
+    GAME_THEME,
+#else
     {"sacredfire", "Sacredfire", "Navy, ice and orange",
      {0xE7ECF4, 0xF8FAFD, 0xE7ECF4, 0xC3CDDC, 0xFFFFFF, 0x10203F, 0xFFFFFF, 0x10203F, 0xEEF2FA, 0xC9D3E6, 0xE86A00,
       0xFFB21E, 0xD95F00, 0xE86A00, 0x0E1A33, 0x33405C, 0x5F6E8A, 0xA4AFC2, 0x1E7F3B, 0xC0262D, 0x10203F, 0x10203F,
@@ -132,6 +150,7 @@ const ThemeEntry kThemes[] = {
      {0x0C1830, 0x132548, 0x0C1830, 0x33496F, 0x0A1530, 0x182C55, 0xEEF2FA, 0x1A3060, 0xEEF2FA, 0xC9D3E6, 0xFF7A00,
       0xFFB21E, 0xFF8A1F, 0xFF8A1F, 0xEEF2FA, 0xC9D3E6, 0x9FB0CC, 0x5D6B8A, 0x8FE08A, 0xFF8A8A, 0xFFFFFF, 0x10203F,
       {0xD5E2F2, 0xE8C15A, 0xB3BECB, 0xCF8F5E}}},
+#endif
     {"ice", "Ice", "Cold blues, like fresh ice",
      {0xE3EFF7, 0xF6FBFE, 0xE3EFF7, 0xB9D0DF, 0xFFFFFF, 0x0E3A5C, 0xFFFFFF, 0x0E3A5C, 0xFFFFFF, 0xE3E6EC, 0x0A6AA8,
       0x7CCBF5, 0x0A6AA8, 0x0A6AA8, 0x0C2536, 0x2B4A5F, 0x4C6A7E, 0x9DB4C3, 0x1E7F3B, 0xC0262D, 0x0E3A5C, 0xFFFFFF,
@@ -213,7 +232,7 @@ std::string Trim(std::string s) {
 struct Places {
     std::string root;     // the package folder (the starter is here)
     std::string data;     // settings, saves, shader cache
-    std::string starter;  // NHL19.exe / nhl19.sh
+    std::string starter;  // the Windows launcher / the Linux script
     std::string version;  // the package's VERSION, or the build's
 };
 Places FindPlaces() {
@@ -251,7 +270,7 @@ Places FindPlaces() {
 std::string LogFolder(const Places& p, const std::string& log_dir) {
     if (!log_dir.empty()) return log_dir;
     if (!Env("BB_LOG_DIR").empty()) return Env("BB_LOG_DIR");
-    // Beside the AppImage (nhl19.sh does the same), or beside the launcher.
+    // Beside the AppImage (the Linux script does the same), or beside the launcher.
     if (!Env("APPIMAGE").empty()) return Join(Parent(Env("APPIMAGE")), "logs");
     return Join(p.root, "logs");
 }
@@ -300,13 +319,17 @@ struct Ini {
 };
 
 // ---- the choices (the Windows launcher's, saved the same way) ----
-const char* const kLanguageNames[] = {"English (US)", "English (UK)", "French", "German", "Swedish", "Finnish", "Czech", "Russian"};
-const char* const kLanguageIds[] = {"1", "18", "2", "4", "13", "12", "23", "8"};
+const char* const kLanguageNames[] = {GAME_LANGUAGES};
+const char* const kLanguageIds[] = {GAME_LANGUAGE_IDS};
 // The size the game draws at, saved as its height (render=). 1440p and 4K are a patch (by Kravickas,
-// patches/NHL19-Resolution.xml) that the starter turns on, with more memory for the game.
+// patches/<game>-Resolution.xml) that the starter turns on, with more memory for the game.
 const char* const kRenderNames[] = {"900p", "1080p", "1440p", "4K"};
 const char* const kRenderIds[] = {"900", "1080", "1440", "2160"};
+constexpr int kRenders = GAME_RENDERS;
+constexpr bool kOnline = GAME_HAS_ONLINE;
 const char* const kDisplayNames[] = {"Same as the game", "1080p", "1440p", "4K"};
+const char* const kFpsBoxNames[] = {"0%", "20%", "40%", "60%", "80%", "100%"};  // bbport.ini fps_box, in percent
+constexpr int kFpsBoxNormal = 4;
 const char* const kFpsNames[] = {"60", "90", "120", "144", "240", "No limit"};
 const char* const kFpsLimits[] = {"60", "90", "120", "144", "240", "0"};
 const char* const kPresentNames[] = {"Mailbox", "VSync", "Immediate"};
@@ -316,7 +339,7 @@ int UpscalerOf(int saved) { return saved == 2 ? 1 : saved; }
 const char* const kOffOn[] = {"Off", "On"};
 const char* const kSharpnessNames[] = {"Off", "Low", "Medium", "High"};
 // Online play (online_mode= in sacredfire.ini). Join and Host server (a game between two PCs, the
-// address in online_server= / host_address=) are NHL19.exe's: Play there starts the host's server,
+// address in online_server= / host_address=) are the Windows launcher's: Play there starts the host's server,
 // so they are offered on Windows only; elsewhere such a choice is kept until another one is picked.
 #ifdef _WIN32
 const char* const kOnlineIds[] = {"offline", "overtime", "host", "join"};
@@ -325,7 +348,6 @@ const char* const kOnlineNames[] = {"Offline", "Overtime online", "Host server",
 const char* const kOnlineIds[] = {"offline", "overtime"};
 const char* const kOnlineNames[] = {"Offline", "Overtime online"};
 #endif
-const char* const kOvertimeDiscord = "https://gg.puckpeak.com";
 template <size_t N> constexpr int Count(const char* const (&)[N]) { return int(N); }
 int IndexOf(const char* const* list, int count, const std::string& value, int fallback) {
     for (int i = 0; i < count; ++i) if (value == list[i]) return i;
@@ -334,7 +356,7 @@ int IndexOf(const char* const* list, int count, const std::string& value, int fa
 
 // The ShadNet password in sacredfire.ini. Windows: "dpapi:<hex>", encrypted for this Windows user
 // (the Windows launcher reads and writes the same); Linux: "plain:<text>" in a file only the user
-// reads (nhl19.sh passes it on). Anything else reads as no password.
+// reads (the Linux script passes it on). Anything else reads as no password.
 std::string PasswordToIni(const std::string& password) {
     if (password.empty()) return "";
 #ifdef _WIN32
@@ -388,10 +410,10 @@ struct Settings {
     int monitor = 0;
     bool update_never = false, menu_trace = false;
     bool fullscreen = false, clear_cache = false, frame_stats = false, validation = false;
-    bool dark = false;  // NHL19.exe's Dark mode switch (light is its default)
+    bool dark = false;  // the Windows launcher's Dark mode switch (light is its default)
 
     static int RenderOf(const Ini& ini) {  // before v0.4.4: neo=1 was 1080p
-        return IndexOf(kRenderIds, Count(kRenderIds), ini.Get("render"), ini.Get("neo") == "1" ? 1 : 0);
+        return IndexOf(kRenderIds, kRenders, ini.Get("render"), ini.Get("neo") == "1" ? 1 : 0);
     }
     // The picture sent to the screen: the display size, or the game's own (1080p for 900p).
     const char* Shown() const { return display ? kDisplayNames[display] : kRenderNames[std::max(render, 1)]; }
@@ -1097,7 +1119,7 @@ std::vector<Backup> ListBackups(const std::string& folder) {
     return list;
 }
 
-// ---- Host server: this PC's IPv4 addresses a friend can reach (NHL19.exe checks the one chosen) ----
+// ---- Host server: this PC's IPv4 addresses a friend can reach (the Windows launcher checks the one chosen) ----
 struct Address { std::string ip, label; };
 std::vector<Address> LocalAddresses() {
     std::vector<Address> list;
@@ -1194,7 +1216,7 @@ struct Profiles {
         file.items = Pick(p.values).items;
         return file.Save();
     }
-    // The folder's profiles; the one named active takes the settings in use now (NHL19.exe may have
+    // The folder's profiles; the one named active takes the settings in use now (the Windows launcher may have
     // changed them). None, or that one gone: the settings in use become a profile, nothing is lost.
     void Load(const std::string& data, const std::string& active_name, const Ini& current) {
         folder = Join(data, "profiles");
@@ -1311,7 +1333,7 @@ constexpr float kDesignW = 1280.0f, kDesignH = 836.0f, kTopH = 58.0f, kSubH = 56
 constexpr float kControlW = 290.0f, kControlH = 48.0f, kAsideW = 330.0f, kAsideGap = 44.0f;
 constexpr float kLean = 0.158f;  // skewX(-9deg), the tabs' and buttons' lean
 
-// The newest release, asked in the background: scripts/self_update.py check, as NHL19.exe does.
+// The newest release, asked in the background: scripts/self_update.py check, as the Windows launcher does.
 struct UpdateCheck {
     enum State { Idle, Asking, Latest, Newer, Failed } state = Idle;
     SDL_Process* process = nullptr;
@@ -1371,7 +1393,7 @@ public:
         settings_.From(ini_);
         if (!Env("BB_GAME_DIR").empty()) settings_.game = Env("BB_GAME_DIR"), settings_.update.clear();  // its update: beside it
         if (!Env("BB_LAUNCHER_DARK").empty()) settings_.dark = Env("BB_LAUNCHER_DARK") == "1";
-        // This launcher's own choices: NHL19.exe keeps only the sacredfire.ini keys it knows.
+        // This launcher's own choices: the Windows launcher keeps only the sacredfire.ini keys it knows.
         own_.path = Join(places_.data, "launcher.ini");
         own_.Load();
         const std::string theme = Env("BB_LAUNCHER_THEME").empty() ? own_.Get("theme") : Env("BB_LAUNCHER_THEME");
@@ -1397,10 +1419,13 @@ public:
         else if (check_.state == FolderState::None) tab_ = 3;  // the first start: the game folder
         SDL_strlcpy(find_, Env("BB_LAUNCHER_FIND").c_str(), sizeof find_);
         only_ = Env("BB_LAUNCHER_CHANGED") == "1";
-        // On until the player turns it off, as in NHL19.exe; the game's own default is off, so it is written.
+        // On until the player turns it off, as in the Windows launcher; the game's own default is off, so it is written.
         const std::string counter = PortValue(places_.data, "show_fps");
         show_fps_ = counter.empty() || counter == "1";
         if (counter.empty()) SetPortValue(places_.data, "show_fps", "1");
+        // The in-game menu sets it by the percent: the nearest step is shown, and only a change here is written.
+        const std::string box = PortValue(places_.data, "fps_box");
+        if (!box.empty()) fps_box_ = std::clamp((std::atoi(box.c_str()) + 10) / 20, 0, Count(kFpsBoxNames) - 1);
         ListMonitors();
         if (Env("BB_LAUNCHER_SCREENSHOT").empty() && !settings_.update_never) update_.Start(places_);
     }
@@ -1422,8 +1447,8 @@ public:
         if (!typing && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false)) Go(Page((int(page_) + kPages - 1) % kPages));
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) Go(Page((int(page_) + 1) % kPages));
-            if (page_ == Page::Settings && ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) next_tab_ = (tab_ + kTabs - 1) % kTabs;
-            if (page_ == Page::Settings && ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) next_tab_ = (tab_ + 1) % kTabs;
+            if (page_ == Page::Settings && ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) next_tab_ = NextTab(-1);
+            if (page_ == Page::Settings && ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) next_tab_ = NextTab(1);
         }
 
         const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1468,11 +1493,17 @@ public:
 
 private:
     static constexpr int kTabs = 6;
+    // The tabs shown, in order (their numbers are Tab()'s): a game without online play has no Online.
+#if GAME_HAS_ONLINE
+    static constexpr int kTabOrder[] = {0, 1, 2, 3, 4, 5};
+#else
+    static constexpr int kTabOrder[] = {0, 2, 3, 4, 5};
+#endif
     static constexpr const char* kTabNames[kTabs] = {"Graphics", "Online", "Controls", "Game & Paths", "Appearance", "Advanced"};
 #ifdef _WIN32
-    static constexpr int kMoreItems = 3;
+    static constexpr int kMoreItems = kOnline ? 4 : 3;
 #else
-    static constexpr int kMoreItems = 2;
+    static constexpr int kMoreItems = kOnline ? 2 : 1;
 #endif
 
     void Report(const std::string& text, Tone tone) { run_.status = text; run_.tone = tone; }
@@ -1814,13 +1845,16 @@ private:
             TextCentre(at, 5, w, 46, labels[i], on ? T().on_accent : hot_ ? T().text : T().soft, HeavyItalic, 26);
             at += w + 6;
         }
-        const char* const discord = "Join the Puck Peak Discord";
         float x = w_ - kPadX;
-        const float dw = TextW(discord, SemiBold, 14) + 40, gw = TextW("GitHub", SemiBold, 14) + 40;
+        const float gw = TextW("GitHub", SemiBold, 14) + 40;
+#ifdef GAME_DISCORD_URL
+        const float dw = TextW(GAME_DISCORD_TEXT, SemiBold, 14) + 40;
         x -= dw;
-        if (LeanButton("##discord", x, 7, dw, 44, T().strip)) OpenUrl(kOvertimeDiscord);
-        TextCentre(x, 7, dw, 44, discord, T().strip_text, SemiBold, 14);
-        x -= 8 + gw;
+        if (LeanButton("##discord", x, 7, dw, 44, T().strip)) OpenUrl(GAME_DISCORD_URL);
+        TextCentre(x, 7, dw, 44, GAME_DISCORD_TEXT, T().strip_text, SemiBold, 14);
+        x -= 8;
+#endif
+        x -= gw;
         if (LeanButton("##github", x, 7, gw, 44, T().panel)) OpenUrl(GAME_REPO_URL);
         TextCentre(x, 7, gw, 44, "GitHub", T().text, SemiBold, 14);
         x -= 8 + 46;
@@ -1854,7 +1888,7 @@ private:
         Line(0, kTopH + kSubH - 1, w_);
         const bool plain = !Finding() && !only_;
         float x = X();
-        for (int i = 0; i < kTabs; ++i) {
+        for (const int i : kTabOrder) {
             const float w = TextW(kTabNames[i], SemiBold, 15);
             const bool on = plain && i == tab_;
             if (Hit(kTabNames[i], x - 4, kTopH + 6, w + 8, kSubH - 12, 4)) { next_tab_ = i; find_[0] = 0; only_ = false; }
@@ -1873,6 +1907,11 @@ private:
         const bool active = ImGui::IsItemActive() || Focused(ImGui::GetItemID());
         Outline(sx, y, w, 44, active ? T().accent : T().border, 9, active ? 2.0f : 1.0f);
         ProfilePicker(w_ - kPadX - w, y, w);
+    }
+    int NextTab(int step) const {
+        const int count = int(std::size(kTabOrder));
+        for (int i = 0; i < count; ++i) if (kTabOrder[i] == tab_) return kTabOrder[(i + step + count) % count];
+        return kTabOrder[0];
     }
     bool Finding() const { return find_[0] && !Trim(find_).empty(); }
 
@@ -2056,6 +2095,10 @@ private:
     }
 
     // ---- online: the mode, and the fields it needs ----
+    void PlayerRow() {
+        FieldRow("Player name", kOnline ? "Shown to the other player. No accents." : "Shown in the game. No accents.", settings_.player, sizeof settings_.player, "Your name",
+                 ImGuiInputTextFlags_CallbackCharFilter, PlayerNameFilter);
+    }
     void OnlineRows() {
 #ifdef _WIN32
         const bool kept_lan = false;
@@ -2073,8 +2116,7 @@ private:
         if (kept_lan) return;
         const bool on = m == "overtime" || m == "host" || m == "join";
         if (on)
-            FieldRow("Player name", "Shown to the other player. No accents.", settings_.player, sizeof settings_.player, "Your name",
-                     ImGuiInputTextFlags_CallbackCharFilter, PlayerNameFilter);
+            PlayerRow();
         if (m == "overtime") {
             FieldRow("ShadNet ID", "The account you use in shadPS4.", settings_.shadnet_id, sizeof settings_.shadnet_id, "ShadNet ID", ImGuiInputTextFlags_CharsNoBlank);
 #ifdef _WIN32
@@ -2134,7 +2176,7 @@ private:
         const Settings normal;
         if (tab == 0) {
             Head("Picture");
-            SliderRow("Game resolution", "How large the game draws the rink and players.", &settings_.render, kRenderNames, Count(kRenderNames), normal.render);
+            SliderRow("Game resolution", "How large the game draws the rink and players.", &settings_.render, kRenderNames, kRenders, normal.render);
             SliderRow("Display size", "The window or screen the picture is scaled to.", &settings_.display, kDisplayNames, Count(kDisplayNames), normal.display);
             SliderRow("Upscaling", "How the picture is scaled to the display size.", &settings_.upscaler, kUpscalerNames, Count(kUpscalerNames), normal.upscaler);
             SliderRow("Sharpening", "Crisper edges after upscaling.", &settings_.sharpness, kSharpnessNames, Count(kSharpnessNames), normal.sharpness);
@@ -2146,6 +2188,7 @@ private:
         } else if (tab == 1) {
             OnlineRows();
         } else if (tab == 2) {
+            if (!kOnline) PlayerRow();
             ControllerRow();
             SliderRow("Game language", "The game's text and commentary.", &settings_.language, kLanguageNames, Count(kLanguageNames), normal.language);
         } else if (tab == 3) {
@@ -2157,6 +2200,8 @@ private:
             if (SliderRow("Theme", kThemes[theme_].note, &theme_, names, kThemeCount, 0)) { ApplyTheme(); SaveOwn(); }
         } else {
             if (SwitchRow("FPS counter", "Shows the frame rate while you play.", &show_fps_, true)) SetPortValue(places_.data, "show_fps", show_fps_ ? "1" : "0");
+            if (show_fps_ && SliderRow("FPS box opacity", "How solid the box behind the FPS counter is.", &fps_box_, kFpsBoxNames, Count(kFpsBoxNames), kFpsBoxNormal))
+                SetPortValue(places_.data, "fps_box", std::to_string(fps_box_ * 20));
             static const char* const checks[] = {"At start", "Never"};
             int check = settings_.update_never ? 1 : 0;
             if (SliderRow("Check for updates", "Looks for a newer version on GitHub.", &check, checks, 2, 0)) settings_.update_never = check == 1;
@@ -2206,7 +2251,7 @@ private:
     void CountChanged() {
         mode_ = Mode::Count;
         changed_count_ = 0;
-        for (int i = 0; i < kTabs; ++i) Tab(i);
+        for (const int i : kTabOrder) Tab(i);
         mode_ = Mode::Tab;
     }
     // A tab's choices back to the defaults; names, addresses, the account and the game folder stay.
@@ -2229,6 +2274,8 @@ private:
             settings_.frame_stats = settings_.clear_cache = settings_.validation = settings_.menu_trace = settings_.update_never = false;
             show_fps_ = true;
             SetPortValue(places_.data, "show_fps", "1");
+            fps_box_ = kFpsBoxNormal;
+            SetPortValue(places_.data, "fps_box", std::to_string(fps_box_ * 20));
         }
         changed_ = true;
     }
@@ -2250,7 +2297,7 @@ private:
         if (plain) Tab(tab_);
         else {
             mode_ = finding ? Mode::Find : Mode::Changed;
-            for (int i = 0; i < kTabs; ++i) Tab(i);
+            for (const int i : kTabOrder) Tab(i);
             mode_ = Mode::Tab;
             if (!rows_) { Text(X(), y_ + 12, finding ? "No setting matches. Try \xE2\x80\x9Cscreen\xE2\x80\x9D or \xE2\x80\x9Conline\xE2\x80\x9D." : "Everything is at its default.", T().soft, Regular, 15); y_ += 44; }
         }
@@ -2269,7 +2316,7 @@ private:
         if (Hit("##reset", rx, y_, rw, 44)) {
             if (plain) Reset(tab_);
             else if (!reset_sure_) reset_sure_ = true;
-            else { for (int i = 0; i < kTabs; ++i) Reset(i); reset_sure_ = false; }
+            else { for (const int i : kTabOrder) Reset(i); reset_sure_ = false; }
         } else if (reset_sure_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) reset_sure_ = false;
         TextCentre(rx, y_, rw, 44, reset, !plain && reset_sure_ ? T().bad : hot_ ? T().text : T().soft, SemiBold, 14);
         y_ = std::max(left, y_ + 44);
@@ -2290,7 +2337,9 @@ private:
             Fill(x - 2, y - 2, w + 4, h + 4, ring, 13);
             Fill(x, y, w, h, t.bg, 11);
             const float ix = x + 14, iw = w - 28;
-            const float n = Text(ix, y + 10, "NHL ", t.title, HeavyItalic, 20), m = Text(ix + n, y + 10, "19", t.accent, HeavyItalic, 20);
+            static const std::string game = GAME_NAME;  // "NHL 20": the number in the accent, as in the title bar
+            static const size_t number = game.rfind(' ') + 1;
+            const float n = Text(ix, y + 10, game.substr(0, number), t.title, HeavyItalic, 20), m = Text(ix + n, y + 10, game.substr(number), t.accent, HeavyItalic, 20);
             float at = ix + n + m + 8;
             Lean(y + 22, [&] { Fill(at, y + 15, 44, 14, t.accent, 4); });
             Fill(at + 52, y + 19.5f, 30, 5, t.dim, 2.5f);
@@ -2310,8 +2359,8 @@ private:
         static const char* const sizes[] = {
             "The PS4's own size and the lightest to run, with 1080p menus. Best for older and laptop graphics cards.",
             "The PS4 Pro's size: 44% more pixels than 900p, so players and the crowd look sharper.",
-            "2.6 times the pixels of 900p, drawn by the game itself, not upscaled. Needs a strong graphics card and about 4 GB more memory. If it stutters or won't start, try 1080p. Patch by Kravickas.",
-            "Almost 6 times the pixels of 900p, drawn by the game itself, not upscaled. Needs a very strong graphics card and about 4 GB more memory. If it stutters or won't start, try 1440p. Patch by Kravickas."};
+            "2.6 times the pixels of 900p, drawn by the game itself, not upscaled. Needs a strong graphics card with more than 4 GB of memory, and about 4 GB more PC memory. If it stutters or won't start, try 1080p. " GAME_RENDER_CREDIT,
+            "Almost 6 times the pixels of 900p, drawn by the game itself, not upscaled. Needs a very strong graphics card with well over 4 GB of memory, and about 4 GB more PC memory. If it stutters or won't start, try 1440p. " GAME_RENDER_CREDIT};
         if (title == "Game resolution") return sizes[settings_.render];
 #ifdef _WIN32
         if (title == "Online play") return "Overtime online plays the community on Puck Peak's servers. Host server and Join server are for a private game between two PCs.";
@@ -2324,23 +2373,24 @@ private:
             {"Sharpening", "Makes edges stand out after upscaling. High can look harsh, mostly around text. Off leaves the picture as it is."},
             {"Monitor", "The screen the game opens on. Primary follows your main display. A numbered choice stays with that monitor."},
             {"Fullscreen", "On fills the whole monitor. Off plays in a window of the display size."},
-            {"FPS limit", "NHL 19 itself runs at 60 FPS, so a higher limit doesn't make matches smoother."},
+            {"FPS limit", GAME_NAME " itself runs at 60 FPS, so a higher limit doesn't make matches smoother."},
             {"Present mode", "VSync never tears but adds a little delay. Mailbox doesn't tear either, with less delay. Immediate has the least delay and may tear."},
-            {"Player name", "Up to 16 letters or numbers, without accents. Other players see it in the game."},
+            {"Player name", kOnline ? "Up to 16 letters or numbers, without accents. Other players see it in the game." : "Up to 16 letters or numbers, without accents. The game shows it as your name."},
             {"ShadNet ID", "ShadNet is shadPS4's online account service. Overtime signs you in with it, so use the same ID as in shadPS4."},
             {"ShadNet password", "Only used to sign in to ShadNet. It stays on this PC and is never saved in a profile, so profiles are safe to share."},
             {"Your address", "Your friend connects to this address. Pick the LAN one on the same home network, or a VPN one such as Tailscale over the internet."},
             {"Give your friend", "Send this address to your friend. They choose Join server and type it in."},
             {"Host's address", "The address your friend sees under Give your friend. They press Play first, then you do."},
             {"Player 1 controller", "Automatic picks a connected controller for you. Choose one by name if you have more than one."},
-            {"Game language", "The language the game starts in. NHL 19 supports these eight."},
-            {"Game folder", "The folder of your own PS4 dump, with eboot.bin in it. CUSA11126 and CUSA11116 both work."},
-            {"Update " GAME_UPDATE_SHORT, "The port needs update 1.60. It's found by itself in the game folder or next to it. Choose folder if yours is somewhere else."},
+            {"Game language", "The language the game starts in. These are the ones " GAME_NAME " has."},
+            {"Game folder", "The folder of your own PS4 dump, with eboot.bin in it: " GAME_TITLES "."},
+            {"Update " GAME_UPDATE_SHORT, "The port needs update " GAME_UPDATE_SHORT ". It's found by itself in the game folder or next to it. Choose folder if yours is somewhere else."},
             {"Update folder", "The folder with the update's own eboot.bin in it. It's merged with the game when you press Play."},
             {"Logs", "A log is saved each time you play. Attach the newest one when you report a problem."},
             {"Logs folder", "Any folder you can write to. The launcher's and the game's logs go there."},
             {"Theme", "The launcher's colours. Every theme has a light and a dark version."},
-            {"FPS counter", "Shows the frame rate on the screen while you play."},
+            {"FPS counter", "Shows the frame rate, frame times, the clock, graphics memory, processor load and the picture's size while you play."},
+            {"FPS box opacity", "100% is a solid box, 0% only the numbers. In the game, the port's own menu (L3 + R3, or Insert) sets it finer, and you can see it change."},
             {"Check for updates", "Asks GitHub for the newest version when the launcher opens. It never installs anything by itself."},
             {"Frame statistics", "Writes frame timing to the log every few seconds. Turn it on to report stutter, then off again."},
             {"Clear the shader cache", "Rebuilds the game's shaders at every start, so it stutters at first. Use it once if the picture looks broken after an update, then turn it off."},
@@ -2744,7 +2794,7 @@ private:
         } else {
             TextMid(x + 18, cy - 9, lines[0], ink, SemiBold, told ? 13.5f : 15.0f);
             const std::string mode = kOnlineNames[IndexOf(kOnlineIds, Count(kOnlineIds), settings_.online_mode, 0)], game = kRenderNames[settings_.render], screen = settings_.Shown();
-            const std::string sum = Good() ? game + (game == screen ? "" : " to " + screen) + ", " + kUpscalerNames[settings_.upscaler] + ", " + mode + ", " + Active().name + " profile"
+            const std::string sum = Good() ? game + (game == screen ? "" : " to " + screen) + ", " + kUpscalerNames[settings_.upscaler] + ", " + (kOnline ? mode + ", " : "") + Active().name + " profile"
                                            : check_.message;
             TextMid(x, cy + 11.5f, sum, T().soft, Regular, 13.5f, left);
         }
@@ -2771,9 +2821,10 @@ private:
         Menu("##more", caret + 52 - 264, cy - 28 - 10 - h, 264, h, [&] {
             float y = 6;
             bool close = false;
-            if (MenuItem("##offline", &y, 264, 42, 16, "Play offline this time", T().text, CanPlay())) { Play(true); close = true; }
+            if (kOnline && MenuItem("##offline", &y, 264, 42, 16, "Play offline this time", T().text, CanPlay())) { Play(true); close = true; }
 #ifdef _WIN32
             if (MenuItem("##steam", &y, 264, 42, 16, "Add to Steam", T().text, !Running())) { AddToSteam(); close = true; }
+            if (MenuItem("##old", &y, 264, 42, 16, "Open the old launcher", T().text, !Running())) { OldLauncher(); close = true; }
 #endif
             if (MenuItem("##logs", &y, 264, 42, 16, "Open logs", T().text)) { OpenFolder(LogFolder(places_, settings_.log_dir)); close = true; }
             return close;
@@ -2876,7 +2927,18 @@ private:
     }
 
 #ifdef _WIN32
-    void AddToSteam() {  // NHL19.exe writes the shortcut and says how it went
+    void OldLauncher() {  // the window with the controller's buttons and keys; both write sacredfire.ini, so this one closes
+        if (!IsFile(places_.starter)) { Report(Basename(places_.starter) + " is missing beside the launcher: unpack the whole release again.", Tone::Bad); return; }
+        Save();
+        const char* args[] = {places_.starter.c_str(), "--classic", nullptr};
+        SDL_Process* p = SDL_CreateProcess(args, false);
+        if (!p) { Report(std::string("The old launcher couldn't be started: ") + SDL_GetError(), Tone::Bad); return; }
+        SDL_DestroyProcess(p);
+        SDL_Event quit = {};
+        quit.type = SDL_EVENT_QUIT;
+        SDL_PushEvent(&quit);
+    }
+    void AddToSteam() {  // the Windows launcher writes the shortcut and says how it went
         if (!IsFile(places_.starter)) { Report(Basename(places_.starter) + " is missing beside the launcher: unpack the whole release again.", Tone::Bad); return; }
         const char* args[] = {places_.starter.c_str(), "--add-to-steam", nullptr};
         SDL_Process* p = SDL_CreateProcess(args, false);
@@ -2941,6 +3003,7 @@ private:
     std::vector<std::string> monitors_;
     std::string explain_;  // the setting pointed at this frame
     bool show_fps_ = true;
+    int fps_box_ = kFpsBoxNormal;
     int primary_ = 0, changed_count_ = 0, rows_ = 0;
     std::vector<SaveItem> saves_;
     std::vector<Backup> backups_;

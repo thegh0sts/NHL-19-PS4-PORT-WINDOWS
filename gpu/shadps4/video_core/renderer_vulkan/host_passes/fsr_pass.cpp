@@ -132,6 +132,8 @@ void FsrPass::Create(vk::Device device, VmaAllocator allocator, u32 num_images) 
 vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
                               vk::Extent2D input_size, vk::Extent2D output_size, Settings settings,
                               bool hdr) {
+    DebugState.picture_height = input_size.height;
+    DebugState.shown_height = output_size.height;
     if (!settings.enable) {
         DebugState.is_using_fsr = false;
         return input;

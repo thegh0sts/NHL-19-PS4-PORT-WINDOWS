@@ -21,7 +21,9 @@
  * when started from one.
  * Command line: `--play` starts the game at once with the saved settings and no window (Steam
  * shortcuts); `--offline` with it plays without the online mode this once; `--game <folder>` sets the
- * folder; `--add-to-steam` adds the Steam shortcut and quits; other arguments go to the game.
+ * folder; `--add-to-steam` adds the Steam shortcut and quits; other arguments go to the game. With no
+ * arguments the new launcher opens (bin\NHL19Launcher.exe, launcher/imgui; new_launcher below); `--classic`
+ * opens this window, as does a new launcher that is missing or cannot start.
  * Look: the player's game art across the top (banner.png beside this program, or the dump's own
  * sce_sys\pic1.png, read with WIC: no EA art is shipped), a gold stripe, the title with the
  * launcher version and game line, a row of tabs (Game, Display, Online, Controls, Advanced, Log) on a
@@ -3007,6 +3009,27 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     return 0;
 }
 
+/* The new launcher, bin\<this program's name>Launcher.exe. 0: it isn't there, couldn't be started or stopped
+ * at once with an error (a missing DLL, no window), and the caller shows its own window. */
+static int new_launcher(void) {
+    wchar_t self[PATHW], exe[PATHW], command[PATHW + 2];
+    const DWORD length = GetModuleFileNameW(NULL, self, PATHW);
+    wchar_t *name = wcsrchr(self, L'\\'), *dot = wcsrchr(self, L'.');
+    if (!length || length >= PATHW || !name || !dot || dot < name) return 0;
+    *dot = 0;
+    if (_snwprintf(exe, PATHW, L"%ls\\bin\\%lsLauncher.exe", root, name + 1) < 0) return 0;
+    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) return 0;
+    if (_snwprintf(command, PATHW + 2, L"\"%ls\"", exe) < 0) return 0;
+    STARTUPINFOW si = {.cb = sizeof(si)};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, 0, NULL, root, &si, &pi)) return 0;
+    AllowSetForegroundWindow(pi.dwProcessId);
+    DWORD code = 0;
+    const int failed = WaitForSingleObject(pi.hProcess, 3000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) && code != 0;
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return !failed;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, int show) {
     (void)previous; (void)command_line; (void)show;
     /* Started from a console (cmd, a script): its output stays there as well. */
@@ -3020,7 +3043,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     { wchar_t *slash = wcsrchr(root, L'\\'); if (slash) *slash = 0; }
     SetCurrentDirectoryW(root);
     int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    int first = 1, play_now = 0, offline_once = 0, steam_only = 0;
+    int first = 1, play_now = 0, offline_once = 0, steam_only = 0, classic = argc > 1;
     if (argc >= 3 && !wcscmp(argv[1], L"--after")) { /* an in-game restart waits for the previous game process (its GPU device) */
         HANDLE old = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(argv[2], NULL, 10));
         if (old) { WaitForSingleObject(old, 30000); CloseHandle(old); }
@@ -3031,16 +3054,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     for (int i = first; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--game") && i + 1 < argc) game_argument = argv[++i];
         else if (!wcscmp(argv[i], L"--play")) play_now = 1;
+        else if (!wcscmp(argv[i], L"--classic")) { /* any argument means this window */ }
         else if (!wcscmp(argv[i], L"--offline")) offline_once = 1;
         else if (!wcscmp(argv[i], L"--add-to-steam")) steam_only = 1;
         else if (!wcscmp(argv[i], L"--check-host") && i + 1 < argc) check_host = argv[++i];
         else if (!wcscmp(argv[i], L"--help") || !wcscmp(argv[i], L"-h")) {
-            logw(L"SacredFire.exe [--play [--offline]] [--add-to-steam] [--game <folder>] [game options]\n"
-                 L"  Without --play: the launcher window. --play starts the game with the saved settings.\n"
+            logw(L"SacredFire.exe [--play [--offline]] [--classic] [--add-to-steam] [--game <folder>] [game options]\n"
+                 L"  Without arguments: the launcher. --classic: the old launcher window. --play starts the game with the saved settings.\n"
                  L"  BB_DATA_DIR, BB_GAME_DIR, BB_LOG_DIR, BB_TIMEOUT and the other variables of run.sh apply.\n");
             return 0;
         } else if (extra_count < 64) extra[extra_count++] = argv[i];
     }
+    if (!classic && new_launcher()) return 0;
     const wchar_t *data_env = env_or(L"BB_DATA_DIR", NULL);
     if (data_env) { if (!GetFullPathNameW(data_env, PATHW, data, NULL)) { fail(L"BB_DATA_DIR is not a usable path"); return 2; } }
 #ifdef UFC3_DIAGNOSTIC_PACKAGE

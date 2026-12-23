@@ -17,7 +17,7 @@ source and tool). This file lists what the archive contains besides SacredFire's
 | FSR-Vulkan (FireBurn) and AMD FidelityFX SDK | bin/sacredfire-game.exe (upscalers, off by default) | MIT | fsr-vulkan LICENSE |
 | LibAtrac9 | bin/sacredfire-game.exe (audio decoding) | MIT | LibAtrac9-LICENSE |
 | DejaVu fonts | bin/sacredfire-game.exe (in-game menu font) | Bitstream Vera / public domain | dejavu-fonts.github.io |
-| Inter, Barlow Condensed (subsets) | bin/NHL19Launcher.exe | SIL Open Font License 1.1 | OFL-Inter.txt, OFL-BarlowCondensed.txt |
+| Inter, Barlow Condensed (subsets) | bin/NHL19Launcher.exe, bin/sacredfire-game.exe (FPS counter) | SIL Open Font License 1.1 | OFL-Inter.txt, OFL-BarlowCondensed.txt |
 | stb_image (Sean Barrett) | bin/NHL19Launcher.exe (trophy pictures) | MIT / public domain | github.com/nothings/stb |
 | SDL3 | bin/SDL3.dll | Zlib | SDL3-LICENSE.txt |
 | fmt | bin/sacredfire-game.exe | MIT | fmt-LICENSE.txt |

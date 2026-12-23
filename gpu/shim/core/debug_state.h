@@ -1,5 +1,6 @@
 // bbport: shadPS4's frame/register dump tooling is not part of this port.
 #pragma once
+#include <atomic>
 #include <span>
 #include <string>
 #include "common/types.h"
@@ -19,7 +20,10 @@ struct QueueDump {
 class DebugStateImpl {
 public:
     using CsState = AmdGpu::ComputeProgram;
-    bool is_using_fsr{};
+    // The last frame, for the FPS counter (fsr_pass.cpp): whether it went through FSR 1.0, and the heights
+    // of the game's picture and of the one shown.
+    std::atomic<bool> is_using_fsr{};
+    std::atomic<u32> picture_height{}, shown_height{};
     void IncFlipFrameNum() {}
     void IncDrawCall() noexcept {}
     void IncDispatch() noexcept {}

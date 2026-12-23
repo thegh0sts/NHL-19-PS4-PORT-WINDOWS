@@ -87,8 +87,8 @@ fi
 
 mkdir -p "$root/bin"
 cp "$build/sacredfire-game.exe" "$build/SacredFire.exe" "$build/bb-gpu-capabilities.exe" "$root/bin/"
-# The new launcher window (launcher/imgui), still in testing: optional, so a problem with it never
-# stops the game's build; the package leaves it out when it isn't there.
+# The new launcher window (launcher/imgui), which NHL19.exe opens. Optional, so a problem with it never
+# stops the game's build; without it NHL19.exe shows its older window.
 rm -f "$root/bin/nhl-launcher.exe"
 if ninja -C "$build" nhl-launcher > "$root/build-launcher-msys2.log" 2>&1; then
     cp "$build/nhl-launcher.exe" "$root/bin/"
