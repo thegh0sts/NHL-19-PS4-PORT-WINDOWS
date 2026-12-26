@@ -610,6 +610,9 @@ bool Detail::ComputeGuestInPlace() {
     return guest_in_place.load(std::memory_order_relaxed) == 1;
 }
 
+/// bbport: draws whose shaders read guest memory by address (ReleaseIdleBlocks reports them).
+static std::atomic<u64> dma_draws{0};
+
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
 static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
 
@@ -1740,6 +1743,7 @@ void BufferCache::ProcessFaultBuffer() {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+    dma_draws.fetch_add(1, std::memory_order_relaxed);
     for (const auto& range : resident_ranges) {
         const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
         const VAddr device_addr = range.start << block_shift;
@@ -2057,10 +2061,14 @@ void BufferCache::EvictVramBlock(u64 block) {
 
 void BufferCache::ProcessIdleBlocks() {
     const u32 now = BbStats::coarse_second.load(std::memory_order_relaxed);
-    if (now == idle_scan_second || !GuestInPlace() || VramIdleSeconds() == 0) {
+    if (now == idle_scan_second || VramIdleSeconds() == 0) {
         return;
     }
     idle_scan_second = now;
+    if (!GuestInPlace()) {
+        ReleaseIdleBlocks(now);
+        return;
+    }
     // Blocks in VRAM whose 2 MiB were not bound for the idle time go back in place
     // (ProcessDemotions: only blocks of the game's direct memory without GPU-written data).
     const u64 tick = scheduler.CurrentTick();
@@ -2109,6 +2117,99 @@ void BufferCache::ProcessIdleBlocks() {
             }
         }
     }
+    FreeEmptyChunks(now);
+}
+
+void BufferCache::ReleaseIdleBlocks(u32 now) {
+    static const int mode = [] {
+        const char* env = std::getenv("BB_VRAM_RELEASE");
+        const int value = env ? std::atoi(env) : 0;
+        if (value != 0) {
+            std::printf("Guest blocks: unused for %u s, they leave VRAM %s (BB_VRAM_RELEASE=%d)\n",
+                        VramIdleSeconds(), value == 1 ? "when it is over 70 % full" : "always", value);
+        }
+        return value;
+    }();
+    static u32 last_report = 0;
+    static u64 released_bytes = 0;
+    const bool report = BbStats::enabled && now - last_report >= 60;
+    const u64 used = BbStats::gc_used_bytes.load(std::memory_order_relaxed);
+    const bool wanted = mode == 2 || (mode == 1 && used >= BbStats::gc_trigger_bytes.load(std::memory_order_relaxed));
+    if (!report && !wanted) {
+        if (mode != 0) {
+            FreeEmptyChunks(now);
+        }
+        return;
+    }
+    // Data only the GPU has would be lost: such blocks stay.
+    const auto gpu_written = [&](u64 block) {
+        const VAddr address = block << block_shift;
+        return IsRegionGpuModified(address, block_size) || GpuRangesIntersect(address, block_size);
+    };
+    const auto idle_for = [&](u64 block) { return now - group_use[(block << block_shift) >> USE_GROUP_BITS]; };
+    // With 128 MiB of free slots the emptiest chunk is emptied sooner (5 s), so that it can go.
+    VkDeviceMemory sparsest = VK_NULL_HANDLE;
+    if (wanted && free_slot_count * block_size >= 128_MB) {
+        u64 least = ~u64{0};
+        for (const auto& [chunk_memory, chunk] : residency_chunks) {
+            if (chunk_memory != static_cast<VkDeviceMemory>(residency_memory) && chunk.used != 0 && chunk.used < least) {
+                least = chunk.used;
+                sparsest = chunk_memory;
+            }
+        }
+    }
+    constexpr u64 MostPerSecond = 64_MB;
+    u64 total = 0, idle = 0, idle_written = 0;
+    std::vector<u64> leaving;
+    for (const auto& range : resident_ranges) {
+        const VkDeviceMemory chunk_memory = static_cast<VkDeviceMemory>(range.memory);
+        if (!residency_chunks.contains(chunk_memory)) {
+            continue;
+        }
+        for (u64 block = range.start; block < range.end; ++block) {
+            ++total;
+            const u32 seconds = idle_for(block);
+            const bool is_idle = seconds >= VramIdleSeconds();
+            if (!is_idle && !(chunk_memory == sparsest && seconds >= 5)) {
+                continue;
+            }
+            const bool written = gpu_written(block);
+            idle += is_idle;
+            idle_written += is_idle && written;
+            if (wanted && !written && leaving.size() * block_size < MostPerSecond) {
+                leaving.push_back(block);
+            }
+        }
+    }
+    // Shaders that read guest memory by address find it in the page table: without an entry they ask for
+    // the block (FaultManager) as for one never used, instead of reading an unbound one.
+    for (std::size_t i = 0; i < leaving.size();) {
+        std::size_t end = i + 1;
+        while (end < leaving.size() && leaving[end] == leaving[end - 1] + 1) {
+            ++end;
+        }
+        runtime.FillBuffer(bda_pagetable_buffer.get(), leaving[i] * sizeof(vk::DeviceAddress),
+                           (end - i) * sizeof(vk::DeviceAddress), 0u);
+        i = end;
+    }
+    for (const u64 block : leaving) {
+        EvictVramBlock(block);
+    }
+    released_bytes += leaving.size() * block_size;
+    if (report) {
+        last_report = now;
+        std::printf("Guest blocks: %llu MiB in VRAM, %llu MiB of them unused for %u s (%llu MiB written by the GPU, "
+                    "they stay); %llu MiB released so far, %llu draws read memory by address\n",
+                    (unsigned long long)(total * block_size >> 20), (unsigned long long)(idle * block_size >> 20),
+                    VramIdleSeconds(), (unsigned long long)(idle_written * block_size >> 20),
+                    (unsigned long long)(released_bytes >> 20), (unsigned long long)dma_draws.load(std::memory_order_relaxed));
+    }
+    if (mode != 0) {
+        FreeEmptyChunks(now);
+    }
+}
+
+void BufferCache::FreeEmptyChunks(u32 now) {
     // Chunks without blocks for 5 s, the rebinds away from them long done: back to the driver.
     for (auto it = residency_chunks.begin(); it != residency_chunks.end();) {
         const ResidencyChunk& chunk = it->second;

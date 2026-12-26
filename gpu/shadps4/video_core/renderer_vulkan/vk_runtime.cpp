@@ -560,15 +560,27 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 }
 
 void Runtime::CopyImageMip0Region(VideoCore::Image* src, VideoCore::Image* dst) {
-    ASSERT(src->info.type == AmdGpu::ImageType::Color2D &&
+    // NHL 21 (issue 7): PaddedRenderTargetAlias also accepts depth images, and this copy stopped the
+    // game for them after two hours of play. Their own aspect is copied; anything else unexpected is
+    // left out (dst then keeps what guest memory holds) instead of ending the game.
+    const bool valid =
+           src->info.type == AmdGpu::ImageType::Color2D &&
            dst->info.type == AmdGpu::ImageType::Color2D &&
            src->info.pixel_format == dst->info.pixel_format &&
            src->info.num_samples == 1 && dst->info.num_samples == 1 &&
            src->info.resources.layers == 1 && dst->info.resources.layers == 1 &&
            src->info.size.width >= dst->info.size.width &&
            src->info.size.height >= dst->info.size.height &&
-           src->aspect_mask == vk::ImageAspectFlagBits::eColor &&
-           dst->aspect_mask == vk::ImageAspectFlagBits::eColor);
+           src->aspect_mask == dst->aspect_mask;
+    if (!valid) {
+        LOG_WARNING(Render_Vulkan, "Mip 0 copy left out: {}x{} {} layers {} samples {} to {}x{} {} layers {} samples {}",
+                    src->info.size.width, src->info.size.height,
+                    vk::to_string(src->info.pixel_format), src->info.resources.layers,
+                    src->info.num_samples, dst->info.size.width, dst->info.size.height,
+                    vk::to_string(dst->info.pixel_format), dst->info.resources.layers,
+                    dst->info.num_samples);
+        return;
+    }
     SetBackingSamples(dst, 1, false);
     SetBackingSamples(src, 1);
     scheduler.EndRendering();
@@ -581,8 +593,8 @@ void Runtime::CopyImageMip0Region(VideoCore::Image* src, VideoCore::Image* dst) 
         FlushBarriers();
     }
     const vk::ImageCopy region{
-        .srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-        .dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+        .srcSubresource = {src->aspect_mask, 0, 0, 1},
+        .dstSubresource = {dst->aspect_mask, 0, 0, 1},
         .extent = {dst->info.size.width, dst->info.size.height, 1},
     };
     if (!ImageCopyInBounds(*src, *dst, region))

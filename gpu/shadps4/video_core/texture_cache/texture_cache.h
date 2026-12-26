@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <source_location>
 #include <string>
 #include <atomic>
 #include <chrono>
+#include "bbport_image_churn.h"
 #include "bbport_toggles.h"
 
 #include <condition_variable>
@@ -201,7 +203,9 @@ public:
                                               ImageId cache_img_id);
 
     /// Creates a new image with provided image info and copies subresources from image_id
-    [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id);
+    /// bbport: `from` is the caller, for BbImageChurn (here, RegisterImage and FreeImage).
+    [[nodiscard]] ImageId ExpandImage(const ImageInfo& info, ImageId image_id,
+                                      std::source_location from = std::source_location::current());
 
     /// Reuploads image contents.
     void RefreshImage(Image& image);
@@ -401,7 +405,8 @@ private:
     [[nodiscard]] ImageId InsertImage(const ImageInfo& info, VAddr cpu_addr);
 
     /// Register image in the page table
-    void RegisterImage(ImageId image);
+    void RegisterImage(ImageId image,
+                       std::source_location from = std::source_location::current());
 
     /// Unregister image from the page table
     void UnregisterImage(ImageId image);
@@ -436,9 +441,11 @@ private:
     /// Touch the image in the LRU cache.
     void TouchImage(const Image& image);
 
-    void FreeImage(ImageId image_id) {
+    void FreeImage(ImageId image_id,
+                   std::source_location from = std::source_location::current()) {
         // ufc3 (UFC-91): a pending readback of this memory lands before the image goes.
         const auto& image = slot_images[image_id];
+        BbImageChurn::Freed(image.info, from);
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true);
         UntrackImage(image_id);
         UnregisterImage(image_id);

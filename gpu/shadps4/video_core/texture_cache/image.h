@@ -51,7 +51,7 @@ struct UniqueImage {
         : allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
           image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
-          size_bytes{std::exchange(other.size_bytes, 0)} {}
+          size_bytes{std::exchange(other.size_bytes, 0)}, reusable{other.reusable} {}
     UniqueImage& operator=(UniqueImage&& other) {
         if (this == &other) return *this;
         Destroy();
@@ -61,6 +61,7 @@ struct UniqueImage {
         allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
         image_ci = std::move(other.image_ci);
         size_bytes = std::exchange(other.size_bytes, 0);
+        reusable = other.reusable;
         return *this;
     }
 
@@ -83,7 +84,13 @@ public:
     vk::Image image{};
     vk::ImageCreateInfo image_ci{};
     vk::DeviceSize size_bytes{};
+    /// bbport: set for the texture cache's images (freed only once the GPU is done with them): kept
+    /// for a moment when freed, and used again for the next image of the same kind (image.cpp).
+    bool reusable{};
 };
+
+/// bbport: gives the images kept for reuse back to the driver.
+void FreeParkedImages();
 
 struct Image {
     explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,

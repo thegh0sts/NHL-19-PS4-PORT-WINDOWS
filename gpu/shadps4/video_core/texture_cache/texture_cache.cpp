@@ -1339,9 +1339,9 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     return {merged_image_id, -1, -1};
 }
 
-ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
+ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id, std::source_location from) {
     const auto new_image_id = slot_images.insert(instance, runtime, slot_image_views, info);
-    RegisterImage(new_image_id);
+    RegisterImage(new_image_id, from);
 
     auto& src_image = slot_images[image_id];
     auto& new_image = slot_images[new_image_id];
@@ -1359,7 +1359,7 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
         src_image.binding.needs_rebind = 1u;
     }
 
-    FreeImage(image_id);
+    FreeImage(image_id, from);
     TrackImage(new_image_id);
     return new_image_id;
 }
@@ -1953,8 +1953,9 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     return it->second.Handle();
 }
 
-void TextureCache::RegisterImage(ImageId image_id) {
+void TextureCache::RegisterImage(ImageId image_id, std::source_location from) {
     BbStats::images_registered.fetch_add(1, std::memory_order_relaxed);
+    BbImageChurn::Made(slot_images[image_id].info, from);
     Image& image = slot_images[image_id];
     ASSERT_MSG(False(image.flags & ImageFlagBits::Registered),
                "Trying to register an already registered image");

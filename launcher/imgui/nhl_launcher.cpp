@@ -2390,7 +2390,7 @@ private:
             {"Logs folder", "Any folder you can write to. The launcher's and the game's logs go there."},
             {"Theme", "The launcher's colours. Every theme has a light and a dark version."},
             {"FPS counter", "Shows the frame rate, frame times, the clock, graphics memory, processor load and the picture's size while you play."},
-            {"FPS box opacity", "100% is a solid box, 0% only the numbers. In the game, the port's own menu (L3 + R3, or Insert) sets it finer, and you can see it change."},
+            {"FPS box opacity", "100% is a solid box, 0% only the numbers. In the game, the port's own menu (hold L3 + R3, or press Insert) sets it finer, and you can see it change."},
             {"Check for updates", "Asks GitHub for the newest version when the launcher opens. It never installs anything by itself."},
             {"Frame statistics", "Writes frame timing to the log every few seconds. Turn it on to report stutter, then off again."},
             {"Clear the shader cache", "Rebuilds the game's shaders at every start, so it stutters at first. Use it once if the picture looks broken after an update, then turn it off."},
@@ -2453,7 +2453,7 @@ private:
             else Explain("Play with others", "Pick Overtime online to play the community.", {});
 #endif
         } else if (tab_ == 2) {
-            Explain("In the game", "", {{"Quit", "Hold B for 2 seconds"}, {"Port settings", "L3 + R3, or Insert"}});
+            Explain("In the game", "", {{"Quit", "Hold B for 2 seconds"}, {"Port settings", "Hold L3 + R3 for 1 second, or Insert"}});
             Card("In this launcher", "", {{"Pages", "L2 and R2"}, {"Settings tabs", "L1 and R1"}, {"Play", "Start"}});
         } else if (tab_ == 3) {
             pc();

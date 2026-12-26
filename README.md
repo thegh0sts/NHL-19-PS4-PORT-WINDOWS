@@ -56,7 +56,7 @@ Found a problem? See [Reporting problems](#reporting-problems).
   - a Steam shortcut, and `--play` to start without the window
   - settings profiles, trophies, save backups and themes (see [The new launcher](#the-new-launcher))
 - **Native 1440p and 4K**: the game itself draws the bigger picture, menus included. Nothing is upscaled
-- **In-game overlay** (Insert, or L3+R3 on a controller) to change settings while you play
+- **In-game overlay** (Insert, or hold L3+R3 for a second on a controller) to change settings while you play
 - **FPS overlay** with frame time and its graph, the clock, graphics memory, processor load, and the
   picture's size with what scales it. Turn it off, or set how solid its box is, in either menu
 - **Hold ○ for 2 seconds** on any screen to quit the game (✕ yes, ○ no)
@@ -340,6 +340,13 @@ Please don't attach game files or anything from the `out` folder: they're made f
 can't be shared. Saves are fine to share: they hold only your progress and settings.
 
 ## Version history
+
+### v0.4.6 (2026-12-26)
+
+- Two crash fixes from NHL 21: "Device lost" from lighting effects that ran too long, and one when
+  opening a menu after a long session
+- Less graphics memory traffic: images made again and again are reused, unused game data leaves the card
+- The in-game menu opens by **holding** L3+R3 for a second, so not by accident during play
 
 ### v0.4.5 (2026-12-23)
 

@@ -88,6 +88,9 @@ bool initialized = false;
 std::atomic<bool> menu_open{false};
 std::atomic<bool> pad_rescan_requested{false}; // SacredFire: the menu's "Rescan controllers"
 bool l3_down = false, r3_down = false;
+// L3+R3 opens the menu only when held: both sticks are easily pressed at once in play. Window thread.
+constexpr long long HoldMenuMs = 1000;
+long long menu_hold_since = 0; // when both were down (NowMs); 0: not held
 bool dirty = false; // settings changed while open: saved on close
 float base_scale = 1.0f;
 
@@ -275,8 +278,8 @@ void Menu() {
     bool keep_open = true;
     // SacredFire: the menu title.
     if (!ImGui::Begin(
-            BbSettings::MenuText("SacredFire  (Insert / L3+R3)###bbport_settings",
-                                 "SacredFire  (Insert / L3+R3)###bbport_settings"),
+            BbSettings::MenuText("SacredFire  (Insert / hold L3+R3)###bbport_settings",
+                                 "SacredFire  (Insert / hold L3+R3)###bbport_settings"),
             &keep_open, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
@@ -706,7 +709,7 @@ void Menu() {
     if (ImGui::Button(BbSettings::MenuText("Close", "Закрыть"))) {
         keep_open = false;
     }
-    // bbport 0.51 (issues 74, 116): leaving the game from the pad (this menu opens with L3+R3). A
+    // bbport 0.51 (issues 74, 116): leaving the game from the pad (this menu opens with L3+R3 held). A
     // second press confirms; the window thread then closes like the window's own close button.
     static bool quit_armed;
     ImGui::SameLine();
@@ -1007,7 +1010,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
         return;
     }
     initialized = true;
-    std::printf("Overlay: menu ready (Insert or L3+R3)\n");
+    std::printf("Overlay: menu ready (Insert, or hold L3+R3)\n");
 
     // UFC-86: BB_TROPHY_TEST=1 queues two toasts with icons back to back at startup, to check the
     // toast path without unlocking anything (trophies.json is not touched).
@@ -1031,6 +1034,15 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
 }
 
 void UpdateTextInput(SDL_Window* window) {
+    if (menu_hold_since != 0 && NowMs() - menu_hold_since >= HoldMenuMs) {
+        menu_hold_since = 0;
+        std::scoped_lock lock{imgui_mutex};
+        if (initialized && !menu_open) {
+            quit_state = 0;
+            circle_down_ms = 0;
+            SetOpen(true);
+        }
+    }
     bool want = false;
     {
         std::scoped_lock lock{imgui_mutex};
@@ -1099,11 +1111,13 @@ bool HandleEvent(const SDL_Event& event) {
         } else if (button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
             r3_down = down;
         }
-        if (down && l3_down && r3_down) {
-            quit_state = 0;
-            circle_down_ms = 0;
-            SetOpen(!is_open);
+        if (!l3_down || !r3_down) {
+            menu_hold_since = 0;
+        } else if (down && is_open) {
+            SetOpen(false); // closing takes no hold
             return true;
+        } else if (down && menu_hold_since == 0) {
+            menu_hold_since = NowMs(); // opened by UpdateTextInput; until then the game has the presses
         }
         if (!is_open && quit_state != 0) {
             // The quit question (1) or its closing (2): the pad stays out of the game.

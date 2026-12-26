@@ -148,7 +148,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_Z16S8_AS_D16", L"BB_PREUPLOAD", L"BB_WRITE_STEP", L"BB_COPY_GPU_BUFFERS", L"BB_FPS_LIMIT", L"BB_PRESENT_MODE",
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_ONLINE_PROFILE", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
-    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU", L"BB_READ_STEP", L"BB_HONEST_LABELS", L"BB_WRITE_STEP_SITES",
+    L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU", L"BB_READ_STEP", L"BB_HONEST_LABELS", L"BB_VRAM_RELEASE", L"BB_WRITE_STEP_SITES",
     L"BB_RENDER", L"BB_DMEM_MB",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
@@ -364,7 +364,7 @@ static void ini_set(const char *key, const char *value) {
             else fputs(line, out);
         }
         fclose(in);
-    } else fputs("# bbport settings (in-game menu: Insert / L3+R3)\n", out);
+    } else fputs("# bbport settings (in-game menu: Insert / hold L3+R3)\n", out);
     if (!written) fprintf(out, "%s=%s\n", key, value);
     fclose(out);
     MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -1101,6 +1101,9 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
      * per-frame record loop (0x29962f0) is stepped beside its pages' GPU bytes instead
      * (BB_WRITE_STEP_SITES): readback waits 80/s -> ~18/s, team select calm. */
     game_env(L"BB_COPY_BESIDE_GPU", L"0"); game_env(L"BB_HONEST_LABELS", L"1");
+    /* As NHL 21 v0.1.5: guest memory blocks unused for a minute leave graphics memory once it is
+     * over 70 % full (a GTX 970 went over its 4 GB in long sessions). */
+    game_env(L"BB_VRAM_RELEASE", L"1");
     game_env(L"BB_WRITE_STEP_SITES", L"2996436,299643b,2996440,2996445,2996469,299646e");
     /* NHL 19: the game's fence checks read labels on pages the GPU also writes; each waited for
      * the GPU and a readback (4-8 ms, ~50 a second). Single-stepped when they read none of the
@@ -2937,7 +2940,7 @@ static int gui(HINSTANCE instance, const wchar_t *const *extra, int extra_count)
     column(1); section(L"Buttons");
     y = field(L"Keyboard and pad"); button(L"Change controls...", FIELD_X(), y, 150, 30, ID_CONTROLS);
     y = field(L"In-game menu");
-    menu_hint = make(L"STATIC", L"L3+R3 or Insert", SS_NOPREFIX | SS_CENTERIMAGE, FIELD_X(), y, FIELD_W, 30, 0);
+    menu_hint = make(L"STATIC", L"Hold L3+R3 or Insert", SS_NOPREFIX | SS_CENTERIMAGE, FIELD_X(), y, FIELD_W, 30, 0);
     /* ADVANCED */
     page_begin(TAB_ADVANCED);
     column(0); section(L"Updates");

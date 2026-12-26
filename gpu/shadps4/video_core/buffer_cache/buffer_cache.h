@@ -333,6 +333,12 @@ private:
     /// bbport: idle VRAM blocks (see group_use).
     void NoteUse(VAddr address, u64 size);
     void ProcessIdleBlocks();
+    /// bbport: the same without the PC memory model (every card by default): the blocks not bound for
+    /// BB_VRAM_IDLE_SECONDS leave VRAM and are uploaded again when next bound. Only with
+    /// BB_VRAM_RELEASE=1 (over 70 % of the budget) or 2 (always); without it they are only counted.
+    void ReleaseIdleBlocks(u32 now);
+    /// Gives the chunks without blocks back to the driver.
+    void FreeEmptyChunks(u32 now);
     /// A VRAM slot of a block that left it: reused by the next move to VRAM.
     void ReleaseResidencySlot(vk::DeviceMemory memory, u64 offset);
     /// Unbinds a VRAM block of memory the game unmapped (uploaded again if mapped and used).

@@ -43,7 +43,7 @@ your own dump of the game and its 1.14 update.
 - **Present mode** — *Immediate* reaches the game's 240 FPS cap (may tear); *Mailbox* is capped
   at twice the refresh rate on NVIDIA; *VSync* follows the monitor.
 - **FPS limit** — 60 / 90 / 120 / 144 / 240 / Unlimited.
-- In game: **Insert** or **L3+R3** opens the overlay menu.
+- In game: **Insert**, or holding **L3+R3** for a second, opens the overlay menu.
 
 ## Online (experimental)
 

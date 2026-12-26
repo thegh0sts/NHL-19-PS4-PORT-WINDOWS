@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "bbport_image_churn.h"
 #include "bbport_toggles.h"
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
 #include <ranges>
+#include <vector>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -85,17 +90,108 @@ static vk::FormatFeatureFlags2 FormatFeatureFlags(const vk::ImageUsageFlags usag
     return feature_flags;
 }
 
-UniqueImage::~UniqueImage() {
-    if (image) {
-        BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
-        vmaDestroyImage(allocator, image, allocation);
+// bbport: NHL 21 binds one surface as the depth target and as a colour target (R32) by turns, twice a
+// frame in 3D scenes. Each time ResolveDepthOverlap makes a new image and frees the old one, at 60 FPS
+// ~840 MB/s of graphics memory allocated and freed. Images freed by the texture cache are kept here for
+// up to 2 s and taken again for the next of exactly the same kind. BB_IMAGE_POOL_MB: how much is kept
+// at most (64; 0 turns it off).
+namespace {
+struct ParkedImage {
+    VmaAllocator allocator;
+    VmaAllocation allocation;
+    vk::Image image;
+    vk::ImageCreateInfo image_ci;
+    vk::DeviceSize size_bytes;
+    std::chrono::steady_clock::time_point since;
+};
+struct ImagePool {
+    std::mutex mutex;
+    std::vector<ParkedImage> images; // oldest first
+    vk::DeviceSize bytes = 0;
+
+    void FreeOldest() {
+        const ParkedImage& oldest = images.front();
+        bytes -= oldest.size_bytes;
+        vmaDestroyImage(oldest.allocator, oldest.image, oldest.allocation);
+        images.erase(images.begin());
     }
+    void FreeStale(std::chrono::steady_clock::time_point now) {
+        while (!images.empty() && now - images.front().since > std::chrono::seconds(2)) {
+            FreeOldest();
+        }
+    }
+};
+ImagePool& Pool() {
+    static ImagePool* pool = new ImagePool; // never destroyed: images are freed until the very end
+    return *pool;
+}
+vk::DeviceSize PoolLimit() {
+    static const vk::DeviceSize limit = [] {
+        const char* env = std::getenv("BB_IMAGE_POOL_MB");
+        return vk::DeviceSize(env ? std::strtoull(env, nullptr, 10) : 64) << 20;
+    }();
+    return limit;
+}
+constexpr vk::DeviceSize SmallestParked = 1 << 20;
+
+bool Park(const UniqueImage& image) {
+    if (!image.reusable || image.image_ci.pNext || image.size_bytes < SmallestParked ||
+        image.size_bytes > PoolLimit() / 2) {
+        return false;
+    }
+    auto& pool = Pool();
+    std::scoped_lock lock{pool.mutex};
+    const auto now = std::chrono::steady_clock::now();
+    pool.FreeStale(now);
+    while (!pool.images.empty() && pool.bytes + image.size_bytes > PoolLimit()) {
+        pool.FreeOldest();
+    }
+    pool.images.push_back({image.allocator, image.allocation, image.image, image.image_ci,
+                           image.size_bytes, now});
+    pool.bytes += image.size_bytes;
+    return true;
+}
+
+bool TakeParked(UniqueImage& image) {
+    if (!image.reusable || image.image_ci.pNext || PoolLimit() == 0) {
+        return false;
+    }
+    auto& pool = Pool();
+    std::scoped_lock lock{pool.mutex};
+    const auto it = std::ranges::find_if(pool.images, [&](const ParkedImage& parked) {
+        return parked.allocator == image.allocator && parked.image_ci == image.image_ci;
+    });
+    if (it != pool.images.end()) {
+        image.image = it->image;
+        image.allocation = it->allocation;
+        image.size_bytes = it->size_bytes;
+        pool.bytes -= it->size_bytes;
+        pool.images.erase(it);
+        BbImageChurn::reused.fetch_add(1, std::memory_order_relaxed);
+    }
+    pool.FreeStale(std::chrono::steady_clock::now());
+    return bool(image.image);
+}
+} // namespace
+
+void FreeParkedImages() {
+    auto& pool = Pool();
+    std::scoped_lock lock{pool.mutex};
+    while (!pool.images.empty()) {
+        pool.FreeOldest();
+    }
+}
+
+UniqueImage::~UniqueImage() {
+    Destroy();
 }
 
 void UniqueImage::Destroy() {
     if (image) {
         BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
-        vmaDestroyImage(allocator, image, allocation);
+        if (!Park(*this)) {
+            vmaDestroyImage(allocator, image, allocation);
+        }
         image = vk::Image{};
         allocation = {};
     }
@@ -104,6 +200,10 @@ void UniqueImage::Destroy() {
 void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     this->image_ci = image_ci;
     ASSERT(!image);
+    if (TakeParked(*this)) {
+        BbStats::vk_image_bytes.fetch_add(size_bytes, std::memory_order_relaxed);
+        return;
+    }
     // bbport: images of BB_VMA_DEDICATED_MB (4) or more get memory of their own, given back to
     // the driver when they are freed. In shared VMA blocks the texture collector's evictions left
     // holes (~0.9 GB on an RX 7800 XT) that a block only returns once wholly empty.
@@ -242,6 +342,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     backing = &backing_images.emplace_back();
     backing->num_samples = info.num_samples;
     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
+    backing->image.reusable = true;
     backing->image.Create(image_ci);
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),

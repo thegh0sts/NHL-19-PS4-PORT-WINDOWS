@@ -162,8 +162,15 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
 // structured loop goes through it: the loop condition and breaks), so a loop entered again starts
 // from zero. BB_SHADER_LOOP_GUARD=0 turns it off (LoopGuardEnabled, below).
 constexpr u32 kLoopGuardLimit = 65536;
+// NHL 21 (issue 7, GTX 970): pixel shaders leave far sooner. 65536 iterations for each pixel of a
+// large draw take a slower card longer than the driver's time limit (about 2 s), so the guard above
+// did not prevent the device loss: twice a draw got stuck whose pixel shader loops over a light
+// count read from a buffer (ps e21cc90c, f3fd2c1b).
+constexpr u32 kPixelLoopGuardLimit = 1024;
 
 void Traverse(EmitContext& ctx, const IR::Program& program) {
+    const u32 loop_limit =
+        program.info.hw_stage == HwStage::Fragment ? kPixelLoopGuardLimit : kLoopGuardLimit;
     IR::Block* current_block{};
     // One counter per loop: declared in the first block (SPIR-V wants Function variables there),
     // found by the loop's merge block.
@@ -245,7 +252,7 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
                 ctx.OpStore(counter->second, count);
                 cond = ctx.OpLogicalAnd(ctx.U1[1], cond,
                                         ctx.OpULessThan(ctx.U1[1], count,
-                                                        ctx.ConstU32(kLoopGuardLimit)));
+                                                        ctx.ConstU32(loop_limit)));
             }
             const Id loop_header_label{node.data.repeat.loop_header->Definition<Id>()};
             const Id merge_label{node.data.repeat.merge->Definition<Id>()};

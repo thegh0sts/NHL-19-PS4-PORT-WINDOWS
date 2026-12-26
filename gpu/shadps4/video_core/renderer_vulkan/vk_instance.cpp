@@ -19,6 +19,10 @@
 
 #include <vk_mem_alloc.h>
 
+namespace VideoCore {
+void FreeParkedImages(); // image.cpp
+}
+
 namespace Vulkan {
 
 namespace {
@@ -204,6 +208,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
 
 Instance::~Instance() {
     ImGui::Core::Shutdown(GetDevice());
+    VideoCore::FreeParkedImages();
     vmaDestroyAllocator(allocator);
 }
 
