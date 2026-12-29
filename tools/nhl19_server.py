@@ -821,6 +821,30 @@ _message_ids = itertools.count(1)
 base.HANDLERS[(MESSAGING, SEND_MESSAGE)] = send_message
 
 
+# GameReporting (0x1c) submitGameReport (1): how a match ended, sent by the host's game when it is over
+# or the other player has left. The reply is empty; the outcome comes as a ResultNotification (0x72),
+# and the game waits for it on a black screen (step postgame:enter). Nothing is kept: no records here.
+GAME_REPORTING, SUBMIT_GAME_REPORT, RESULT_NOTIFICATION = 0x1c, 0x1, 0x72
+_history_ids = itertools.count(1)
+
+
+def submit_game_report(request) -> bytes:
+    report = _request_value(request, 'RPRT') or {}
+    gsid = _request_value(report, 'GRID', 0) or 0
+    writers = [p.writer for game in ufc3_games.GAMES.values() if game.gsid == gsid for p in game.players]
+    own = base.CONNECTIONS.get(base.asking.id) if base.asking else None
+    if own is not None and own not in writers:
+        writers.append(own)
+    note = encode_struct(Struct(EROR=(INT, 0), FNL=(INT, 1), GHID=(INT, next(_history_ids)), GRID=(INT, gsid)))
+    _pending_notes.extend((w, base.Frame(GAME_REPORTING, RESULT_NOTIFICATION, 0, NOTIFICATION, note)) for w in writers)
+    print(f'{base.stamp()} match report for game {gsid} from {base.asking.name if base.asking else "a player"}: '
+          f'result sent to {len(writers)} player(s)', flush=True)
+    return b''
+
+
+base.HANDLERS[(GAME_REPORTING, SUBMIT_GAME_REPORT)] = submit_game_report
+
+
 def create_or_join_group(request, account, writer, peer_ip, log):
     games = ufc3_games
     request = Struct(request or {})

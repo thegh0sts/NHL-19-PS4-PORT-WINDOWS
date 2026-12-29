@@ -192,6 +192,24 @@ class Matchmaking(unittest.TestCase):
             nhl19_server.base.asking = None
             nhl19_server._opt_in.clear()
 
+    def test_a_match_report_is_answered_with_the_result(self):
+        """The host's game waits for it on a black screen after the match."""
+        self.pair()
+        game = next(iter(games.GAMES.values()))
+        request = on_the_wire(Struct(FNSH=(INT, 0), RPRT=(STRUCT, Struct(GRID=(INT, game.gsid)))))
+        nhl19_server._pending_notes.clear()
+        nhl19_server.base.asking = HOST
+        try:
+            self.assertEqual(nhl19_server.submit_game_report(request), b'')
+            notes = list(nhl19_server._pending_notes)
+            self.assertEqual({id(w) for w, _ in notes}, {id(self.writers[HOST.id]), id(self.writers[GUEST.id])})
+            self.assertEqual((notes[0][1].component, notes[0][1].command), (0x1c, 0x72))
+            result = decode_struct(notes[0][1].payload)[0]
+            self.assertEqual((result['EROR'][1], result['FNL'][1], result['GRID'][1]), (0, 1, game.gsid))
+        finally:
+            nhl19_server.base.asking = None
+            nhl19_server._pending_notes.clear()
+
     def test_only_the_same_search_matches(self):
         self.assertEqual(self.pair(scenario='another'), {})
         self.assertEqual(len(games.SEARCHES), 2)
