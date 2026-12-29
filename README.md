@@ -173,8 +173,13 @@ Technical details (patches, TLS, the ShadNet sign-in, tests) are in
 ### Without Overtime
 
 With **Online play** set to **Offline**, the game behaves like a PS4 that can't reach EA, and plays
-offline. A replacement server of this project's own, for playing a friend directly, is in progress
-but not ready yet.
+offline.
+
+**Host server** and **Join server** are for a private game against a friend, on a small server that
+runs on the host's PC. No EA or Overtime server is involved. This is **new and barely tested**: so far
+it has only been played between two copies on one PC. How to try it is in
+[`packaging/windows/README-Windows.md`](packaging/windows/README-Windows.md#host-or-join-a-private-online-session),
+and the technical side in [`docs/nhl19-online.md`](docs/nhl19-online.md).
 
 ## Linux (test builds)
 

@@ -1,10 +1,63 @@
-# NHL 19 online: where it stands (2026-11-21)
+# NHL 19 online
 
-Private online play (one player hosts a server, a friend joins) on the UFC 3 model
-(`docs/ufc3/HOW-TO-PLAY-ONLINE.md`). Not working yet: the game stops during its EA account
-sign-in, before the Blaze login. This note is the state of the work and the next step.
+- **Private sessions** on a server of our own (below): first played on 2026-12-29.
+- [**Overtime online**](#overtime-online): Puck Peak Overtime's community servers.
 
-## How to test
+## Private sessions (Host server / Join server)
+
+One player hosts `tools/nhl19_server.py` (the launcher's Host server does it), a friend joins with the
+host's address. The server only brings the two together: the match itself runs directly between the two
+PCs (UDP 3659). No EA and no Overtime server is used.
+
+**State:** two copies on one PC found each other, connected directly and played a match (2026-12-29).
+Not tested: two PCs, a full game to its end (result, stats, rematch), long sessions.
+
+### How to test
+
+Two copies on one PC, one MSYS2 CLANG64 window for each command:
+
+```bash
+python3 tools/nhl19_server.py 2>&1 | tee out/server.txt
+bash scripts/run-private.sh 1    # wait for the main menu before starting the second
+bash scripts/run-private.sh 2
+```
+
+In both: Online Versus, pick a team, start the game, the second within 60 seconds of the first. Whoever
+starts first is the host of the match. Logs: `out/run-1.txt`, `out/run-2.txt`.
+
+`BB_PRIVATE_SESSION=1` (set by the launcher and by `run-private.sh`) turns on the two patches in
+`patches/NHL19-Private.xml`; every player needs them.
+
+Ports on the host: TCP 42230, 40443, 40080, 10041, 10744, 10745, 17502, and UDP 17502. Between the
+players: UDP 3659.
+
+### What the server has to get right
+
+- **Lobby rules** (component 0x818, command 1): `ORDR` 0 and `OTMR` 0, else there is no Ready.
+- **Match type** (0x818, command 5): `ONLINE_PLAYNOW_CASUAL_H2H`; a wrong name freezes the search.
+- **Match request** (GameManager 0x10): game mode, roster code, tuner code and matchup hash must be the
+  same for both.
+- **Connection statistics** (`NETWORK_*` settings): without them both games crash, dividing by 0 (0x2551d57).
+- **Lobby messages** (Messaging 0xf, 1) go on to the other player: the guest asks the host to set his
+  team ("spab"), as only the host may.
+- **`ONLINEGAMETYPE_MINIMUMUSER_GAMEREQUIREMENTS`** lists the game type (23), else the host never starts
+  the match and both stay on "Finding opponent".
+- **setGameSettings** (0x4) changes only the settings in its mask.
+- **`ONBOARDING_SETTINGS_ENABLED_*`** exist. The game treats a missing server setting as an error.
+
+### Finding the next problem
+
+- The first part of an error code is the 64-bit FNV-1 hash of the failed step's name, e.g.
+  `5E8A24413E699638` = `nhl:online:game-setup:configure-game:01.00.00`; the middle part is the reason.
+- `BB_GAME_LOG=1` lists the game's steps, each name once.
+- `BB_GAME_CALLS=<text file>` (lines `0xADDRESS name`) logs calls of the game's own functions with their
+  callers. Every failed step goes through 0x3741e60.
+- A read from address 0 is retried for good and looks like an endless wait: see "busiest GPU write" in
+  the log.
+
+## History: getting the sign-in to work (2026-11-21 and 22)
+
+### How to test
 
 ```bash
 bash scripts/build-msys2.sh                       # after any change in src/ or gpu/
@@ -19,7 +72,7 @@ BB_USER_DIR=user-online bash scripts/run-msys2.sh # add BB_SKIP_PREPARE=1 when o
   `user/temp0` that blanked the main menu (no tiles, no pinned modes) until `temp0` was deleted.
   The home screen is also empty while the server runs: the game waits for the login to finish.
 
-## What works
+### What works
 
 | Step | Result |
 |---|---|
@@ -31,7 +84,7 @@ BB_USER_DIR=user-online bash scripts/run-msys2.sh # add BB_SKIP_PREPARE=1 when o
 The game identifies itself in preAuth as `CLNT 'NHL2019'`, service `nhl-2019-ps4`, Blaze SDK
 15.1.1.7.1 (built 2019-03-14), DirtySDK 15.1.4.0.1.
 
-## Where it stops
+### Where it stops
 
 The `/connect/auth` above is the game's own EA identity library, not Blaze's login: its
 parameters are `release_type`, `guest_mode`, `ps4_env=prod`, `swap_xo` (Blaze's console login
@@ -42,7 +95,7 @@ happens: no request, no Blaze login (Authentication 1:0xa), no error in the log,
 shows the network error. The game is waiting on something, not failing a call: an unsupported
 PS4 import would stop the runtime with "STOP: first unsupported PS4 import".
 
-## Ruled out tonight (each changed nothing)
+### Ruled out tonight (each changed nothing)
 
 - QoS: NHL 19's `QosConfigInfo` is `CQFR CQRR LTPS QCNF SQRR`, `QCNF` = QosCoordinatorInfo
   (`DPSP QCA QCP QPR`); the coordinator is gRPC over HTTP/2
@@ -56,7 +109,7 @@ PS4 import would stop the runtime with "STOP: first unsupported PS4 import".
 - Still unexplained: right after the Blaze connect the game opens a second TCP socket (TCP_NODELAY)
   to an empty host name (`resolve  -> refused`), whatever the server sends.
 
-## Second session: the game's own log (BB_GAME_LOG)
+### Second session: the game's own log (BB_GAME_LOG)
 
 `BB_GAME_LOG=1` (src/probe.c) hooks three NHL 19 functions and prints "Game log:" lines; the game
 runs unchanged (each entry's first instructions move into a thunk):
@@ -88,7 +141,7 @@ Also ruled out in this session (each changed nothing):
 Blaze traffic per run: preAuth (9:7), ping (9:2), fetchClientConfig `NHL_CTS_CONNECTION` (9:1),
 then only pings. No Authentication login is ever sent.
 
-## Breakthrough (2026-11-22): the login works
+### Breakthrough (2026-11-22): the login works
 
 The game's login state machine (object vtable 0x5824ae8, state at +0x98, switch at 0x2fe4418,
 index = state - 2, table 0x4b3d200) runs: state 5 waits for the EA identity Login (job callback
@@ -109,7 +162,7 @@ check (NHL_ROSTER config has none of its keys; the search sends `CRC` ""), NHL_D
 (answered with the generic config map), or a Blaze request answered with an empty reply (Stats 7:0xf
 and 7:0x3, Util 9:0x19, ThirdPartyOptIn 0x86c:1/3). Without the server the menu works.
 
-## Earlier step: the call tracer
+### Earlier step: the call tracer
 
 `BB_TRACE_CALLS=1` (src/probe.c) logs every PS4 system function the runtime implements, with a
 time stamp and a count: the first `BB_TRACE_FIRST` (default 20) calls of each, then each power of
@@ -121,7 +174,7 @@ BB_USER_DIR=user-online BB_SKIP_PREPARE=1 BB_TRACE_CALLS=1 bash scripts/run-msys
 grep -n "tokeninfo -> 200" out/run.txt          # the line to read from
 ```
 
-## Tools added
+### Tools added
 
 - `tools/nhl19_server.py`: the UFC 3 server with NHL 19's preAuth (QoS layout above), names
   (`nhl-2019-ps4`, `NHL2019_PS4_CLIENT/SERVER`), the CTS keys, tokeninfo with device_id, a
@@ -135,15 +188,6 @@ grep -n "tokeninfo -> 200" out/run.txt          # the line to read from
 - EAWebKit linking: `scripts/game_check.py` module list, `scripts/link_modules.py` (modules in the
   game's data folders, case ignored), `runtime_module_linked` + `sceKernelLoadStartModule` in
   src/runtime_kernel.c, module_start result 1 accepted in src/probe.c, the launcher's link list.
-
-## Later
-
-- The login after the account sign-in should be close to UFC 3's: NHL 19's
-  `Authentication::LoginRequest` (`AUTH CTYP EXTB EXTI PRDT`) and `LoginResponse`
-  (`ANON SESS SPAM UNDR`, UserLoginInfo `1CON BUID FRST GEO KEY LLOG MAIL PDTL UID`) have the
-  tags tools/ufc3_auth.py already answers.
-- Then matchmaking (Online Versus first), peer-to-peer (`src/runtime_net_p2p.h`) and determinism
-  between two PCs, and the launcher's Host / Join.
 
 ## Overtime online
 

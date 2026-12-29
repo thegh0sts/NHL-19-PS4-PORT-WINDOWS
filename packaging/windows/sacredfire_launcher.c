@@ -75,6 +75,9 @@ typedef struct {
      * IPv4 address of this PC the friend reaches: LAN or VPN). BB_ONLINE_SERVER is the one in use. */
     int online_mode;
     wchar_t join_address[256], host_address[64];
+    /* Host server: the words of the "Connect with the NHL" screen (empty: nhl19_server.py's own). Written
+     * in the launcher's own window (nhl_launcher.cpp); this one keeps them and passes them on. */
+    wchar_t welcome_text[401], welcome_box[201];
     /* Overtime online: the player's ShadNet account (shadPS4's PSN service). sacredfire.ini keeps the
      * password encrypted for this Windows user (DPAPI, "dpapi:<hex>"). */
     wchar_t shadnet_id[17], shadnet_password[128];
@@ -149,7 +152,7 @@ static const wchar_t *const managed_env[] = {
     L"BB_INTERNAL_WIDTH", L"BB_INTERNAL_HEIGHT", L"BB_WINDOW_SIZE", L"BB_USER_NAME", L"BB_SKIP_MOVIES", L"BB_SKIP_MOVIE_FILE", L"BB_FSR1", L"BB_RCAS", L"BB_RCAS_ATTENUATION",
     L"BB_LANGUAGE", L"BB_ONLINE_SERVER", L"BB_ONLINE_PROFILE", L"BB_FRAME_LOG", L"BB_READBACK_LOG", L"BB_PATCHES_DIR", L"BB_PATCHES_CONFIG",
     L"BB_SHADNET_ID", L"BB_SHADNET_PASSWORD", L"BB_DISPLAY", L"BB_COPY_BESIDE_GPU", L"BB_READ_STEP", L"BB_HONEST_LABELS", L"BB_VRAM_RELEASE", L"BB_WRITE_STEP_SITES",
-    L"BB_RENDER", L"BB_DMEM_MB",
+    L"BB_RENDER", L"BB_DMEM_MB", L"BB_PRIVATE_SESSION", L"BB_WELCOME_TEXT", L"BB_WELCOME_BOX",
 };
 static wchar_t managed_value[sizeof(managed_env) / sizeof(managed_env[0])][1024];
 static int managed_given[sizeof(managed_env) / sizeof(managed_env[0])];
@@ -287,6 +290,8 @@ static void settings_load(void) {
         else if (!wcscmp(line, L"player")) wcsncpy(settings.player, value, 16);
         else if (!wcscmp(line, L"online_server")) wcsncpy(settings.join_address, value, 255); /* Join's address */
         else if (!wcscmp(line, L"host_address")) wcsncpy(settings.host_address, value, 63);
+        else if (!wcscmp(line, L"welcome_text")) wcsncpy(settings.welcome_text, value, COUNT(settings.welcome_text) - 1);
+        else if (!wcscmp(line, L"welcome_box")) wcsncpy(settings.welcome_box, value, COUNT(settings.welcome_box) - 1);
         else if (!wcscmp(line, L"shadnet_id")) wcsncpy(settings.shadnet_id, value, 16);
         else if (!wcscmp(line, L"shadnet_password")) password_decode(value, settings.shadnet_password, COUNT(settings.shadnet_password));
         else if (!wcscmp(line, L"online_mode")) {
@@ -321,6 +326,7 @@ static void settings_save(void) {
     if (!f) return;
     fwprintf(f, L"player=%ls\nonline_mode=%ls\nonline_server=%ls\nhost_address=%ls\n", settings.player,
              online_mode_ids[settings.online_mode], settings.join_address, settings.host_address);
+    fwprintf(f, L"welcome_text=%ls\nwelcome_box=%ls\n", settings.welcome_text, settings.welcome_box);
     wchar_t password[1024]; password_encode(settings.shadnet_password, password, COUNT(password));
     fwprintf(f, L"shadnet_id=%ls\nshadnet_password=%ls\n", settings.shadnet_id, password);
     fwprintf(f, L"update=%ls\nupdate_check=%d\ndark=%d\n", settings.update, !settings.update_never, settings.dark);
@@ -778,6 +784,9 @@ static int server_start(uint32_t ip) {
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) { CloseHandle(job); job = NULL; }
     }
+    /* The host's welcome words, in the environment: nhl19_server.py reads them there. */
+    game_env(L"BB_WELCOME_TEXT", settings.welcome_text[0] ? settings.welcome_text : NULL);
+    game_env(L"BB_WELCOME_BOX", settings.welcome_box[0] ? settings.welcome_box : NULL);
     /* The child inherits the log handle only (not the console, not other pipes). */
     STARTUPINFOEXW startup = {.StartupInfo = {.cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = log, .hStdError = log}};
     SIZE_T list_size = 0; InitializeProcThreadAttributeList(NULL, 1, 0, &list_size);
@@ -1012,6 +1021,9 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
         fail(L"Overtime online signs in with your ShadNet account, the one shadPS4 uses: enter your ShadNet ID and password.");
         return 2;
     }
+    /* Host and Join server: patches.py adds the patches a private session needs (PRIVATE_PATCHES). */
+    const int private_session = settings.online_mode == ONLINE_JOIN || settings.online_mode == ONLINE_HOST;
+    game_env(L"BB_PRIVATE_SESSION", private_session ? L"1" : NULL);
     wchar_t patches_dir[PATHW], patches_config[PATHW];
     join(patches_dir, PATHW, root, L"patches"); join(patches_config, PATHW, data, L"patches.json");
     const wchar_t *patches_dir_used = given_env(L"BB_PATCHES_DIR") ? given_env(L"BB_PATCHES_DIR") : patches_dir;
@@ -1057,7 +1069,11 @@ static DWORD play_impl(const wchar_t *const *extra, int extra_count) {
         wchar_t number[16]; _snwprintf(number, 16, L"%d", settings.monitor); number[15] = 0;
         game_env(L"BB_DISPLAY", settings.monitor > 0 ? number : NULL);
     }
-    game_env(L"BB_USER_NAME", settings.player[0] ? settings.player : NULL); /* the PS4 user name the game shows */
+    /* The PS4 user name the game shows. The PSN account number is made from it, so the two players of a
+     * private session need different ones: without a name of your own you are Host or Guest there. */
+    const int own_name = settings.player[0] && wcscmp(settings.player, L"Player 1");
+    game_env(L"BB_USER_NAME", private_session && !own_name ? (settings.online_mode == ONLINE_HOST ? L"Host" : L"Guest")
+                              : settings.player[0] ? settings.player : NULL);
     game_env(L"BB_LANGUAGE", language_ids[settings.language]); /* a BB_LANGUAGE set before the launcher (a .bat) wins */
     /* NHL 19: Offline still runs the network mode, with no server (BB_ONLINE_SERVER=127.0.0.1): that
      * gets the game past its offline start-up crash (a null online-service global read by the sim

@@ -76,12 +76,20 @@ Entertainment or the UFC. GPL-2.0-or-later; third-party licences are in `license
 
 ## Host or join a private online session
 
-In **Online play**, choose **Offline**, **Join server** or **Host server**. Previously saved Online server addresses migrate to Join.
+A private 1v1 between two PCs (**test feature**). One player hosts, the other joins. Both need the same version of this port, NHL 19 (CUSA11126) with update 1.60, and **different player names**.
 
-To host, select this PC's LAN address in **Host address to share** and press **Play**. The launcher runs the bundled Python server, checks its TCP and UDP listeners, then opens the game. **Copy IP** copies the address your friend should enter in Join server. The server closes with the game, Stop, or the launcher. Another server already using a required port produces an error; it is never taken over or killed. Python does not need a separate installation.
+**1. Connect the two PCs.** On the same home network there is nothing to do. Over the internet, install Tailscale (or another VPN) on both PCs first.
 
-For a friend outside your LAN, install a VPN such as Tailscale on both PCs and use the host's VPN IP in both games (including the host). Use **Rescan** after connecting the VPN. The launcher neither installs the VPN nor configures your router. Internet play through the VPN still needs a two-network gameplay test. Both PCs need the same UFC 3 port build. Select compatible Quick Fight settings and search at nearly the same time.
+**2. Host:** in **Online play** choose **Host server**. Pick this PC's address (the Tailscale one for a friend outside your home) and send it to your friend. Press **Play**.
 
-If Windows Firewall asks about Python or the game, allow the connection on the LAN/VPN interface. Server logs are `%LOCALAPPDATA%\UFC3Native\logs\server-*.log`. An inherited `BB_ONLINE_SERVER` keeps priority; Host requires it to match the selected local IP. Remove the override to use the GUI's Offline mode.
+**3. Friend:** choose **Join server**, type in the host's address and press **Play**, after the host has.
 
-Diagnostic, without starting the game: `UFC3.exe --check-host <local-LAN-or-VPN-IP>` starts, verifies, and closes a server. The result is recorded in `logs\host-check.log`.
+**4. In the game, both:** open Online Versus, pick a team and start the game. The second player has to do it within 60 seconds of the first. You then find each other.
+
+**Your own welcome text (optional):** the host can fill in **Welcome message** and **Welcome tip**. Both players see them on the game's "Connect with the NHL" screen when they sign in. Left empty, the standard text is shown.
+
+If Windows Firewall asks about Python or the game, allow both. The match itself goes directly between the two PCs over UDP port 3659, so the firewall has to let the game through on **both**.
+
+The server closes with the game. If a port it needs is in use, the launcher says so. An inherited `BB_ONLINE_SERVER` keeps priority; Host requires it to match the selected address.
+
+**Reporting a problem:** say what you saw and send the newest logs of both players from the `logs` folder beside `NHL19.exe`, including the host's `server-*.log`. The logs contain your Windows user name, the player names and IP addresses, so look through them before posting them publicly.

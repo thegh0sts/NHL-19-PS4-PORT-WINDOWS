@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NHL 19 (CUSA11126 v1.60) patches for private sessions on tools/nhl19_server.py (our own; see
+  docs/nhl19-online.md). Addresses are eboot vaddr + 0x400000 (shadPS4 format). Off by default: on with
+  BB_PRIVATE_SESSION=1, which the launcher's Host server and Join server set. Every player of a session needs the same ones.
+-->
+<Patch>
+  <TitleID>
+    <ID>CUSA11126</ID>
+  </TitleID>
+  <!-- PLAY in Online Versus asks whether the online roster is the server's newest
+       (OnlineContentManagerFile::HasLatestGet, 0x16aa0d0) and otherwise downloads it (roster_h2h).
+       The game has a setting for that (object at [0x5f4b7d8], value at +0x29, off): with it on, the
+       answer for roster_h2h is "current", without asking the server. The jump that skips this when the
+       setting is off (0x16aa20e: je 0x16aa2ca) becomes a nop. No roster is downloaded, so both
+       players use the one their game has. -->
+  <Metadata Name="Online roster: the game's own" AppVer="01.60" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x1AAA20E" Relocate="false" Signature="0F 84 B6 00 00 00" Value="660F1F440000"/>
+    </PatchList>
+  </Metadata>
+  <!-- A match search is only sent once the first ping measurement (QoS) has succeeded: the start of a
+       matchmaking scenario (0x34cdac0) asks that at 0x34cdb28 and otherwise queues the error 0x80190000
+       and sends nothing; the game stayed on its search screen. The measurement needs EA's QoS
+       coordinator, which tools/nhl19_server.py does not have, and says nothing about a match between
+       two known players: the jump to the error (0x34cdb30) becomes a nop.
+       Second line: always search with a scenario, the request that server answers (the game's setting
+       "Enable Blaze Matchmaking Scenarios", read at 0x3000b8b; off means an older request). -->
+  <Metadata Name="Online search: without EA's ping measurement" AppVer="01.60" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x38CDB2E" Relocate="false" Signature="84 C0 0F 84 66 04 00 00" Value="84C0660F1F440000"/>
+      <Line Type="bytes" Address="0x3400B8B" Relocate="false" Signature="80 78 29 00 74 29" Value="807829006690"/>
+    </PatchList>
+  </Metadata>
+</Patch>

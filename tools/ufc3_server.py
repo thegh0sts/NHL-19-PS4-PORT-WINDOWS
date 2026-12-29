@@ -231,6 +231,7 @@ def ufc_notifications(request) -> bytes:
     ])
 
 
+asking = None  # the signed-in player whose request a handler is answering
 HANDLERS = {
     (UTIL, 0x7): preauth_reply,
     (UTIL, 0x1): client_config_reply,
@@ -262,6 +263,7 @@ def friend_lists(viewer) -> bytes:
 
 
 async def blaze(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    global asking
     peer = writer.get_extra_info('peername')
     print(f'{stamp()} blaze: client {peer[0]}:{peer[1]}', flush=True)
     buffer = bytearray()
@@ -365,6 +367,7 @@ async def blaze(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
                         game_log(f'rejected command {frame.command:#x} for {session[0].name}: {error}')
                         continue
                 else:
+                    asking = session[0] if session else None  # for handlers that need the player
                     payload = handler(request) if handler else b''
                 writer.write(Frame(frame.component, frame.command, frame.msg_num, REPLY, payload).encode())
                 send_game_notes(notes)

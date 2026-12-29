@@ -15,6 +15,11 @@ import struct
 INT, STRING, BLOB, STRUCT, LIST, MAP, UNION, VARIABLE, OBJTYPE, OBJID, FLOAT, TIME, GENERIC = (
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xB, 12)
 
+# A generic value's tdf id for the basic types -> how it is written: float, enum, string, bit field,
+# blob, object type, object id, time, then bool and the integers from int8 to uint64.
+GENERIC_BASIC = {4: FLOAT, 5: INT, 6: STRING, 8: INT, 9: BLOB, 12: OBJTYPE, 13: OBJID,
+                 **{tdf_id: INT for tdf_id in range(14, 24)}}
+
 
 # Message types (top 3 bits of the type byte).
 MESSAGE, REPLY, NOTIFICATION, ERROR_REPLY, PING, PING_REPLY = 0, 1, 2, 3, 4, 5
@@ -195,16 +200,18 @@ def _decode_value(t: int, data: bytes, pos: int):
         if not present:
             return None, pos
         tdf_id, pos = decode_int(data, pos)
-        if data[pos + 3] <= GENERIC:  # a tagged value with the tag '    '
-            inner_type = data[pos + 3]; pos += 4
-        else:
-            # UFC (Blaze 15) writes the value untagged; its type comes from the tdf id. Scenario
-            # attributes are lists of strings ("abstain", "0".."9").
-            inner_type = LIST
-        value, pos = _decode_value(inner_type, data, pos)
-        if pos < len(data) and data[pos] == 0:
-            pos += 1
-        return ('generic', tdf_id, value), pos
+        # The value comes untagged, then a 0; its type follows from the tdf id. The basic types have small
+        # ids (NHL 19: strings and booleans). A large id is a class of the game's: UFC's scenario attributes
+        # are lists of strings ("abstain", "0".."9"), NHL 19 adds enums and flags, which are integers.
+        # A list read from an integer's bytes does not end on the 0.
+        for inner_type in (GENERIC_BASIC[tdf_id],) if tdf_id in GENERIC_BASIC else (LIST, INT):
+            try:
+                value, after = _decode_value(inner_type, data, pos)
+            except (IndexError, ValueError):
+                continue
+            if after < len(data) and data[after] == 0:
+                return ('generic', tdf_id, value), after + 1
+        raise ValueError(f'generic TDF value of the unknown class {tdf_id}')
     raise ValueError(f'unknown TDF type {t} at {pos}')
 
 

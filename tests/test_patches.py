@@ -3,6 +3,7 @@ import json
 import struct
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import patches
@@ -45,6 +46,16 @@ class ExternalPatchTests(unittest.TestCase):
             config.write_text(json.dumps({'enabled': ['extra.xml/Off'], 'disabled': ['extra.xml/On']}))
             writes = compile_external(external_selection(found, config), SEGMENTS)
             self.assertEqual(writes, [(0x100010, b'\x44\x33\x22\x11')])
+
+    def test_private_session_adds_its_patches(self):
+        """The launcher's Host and Join server; every name in PRIVATE_PATCHES is in the file."""
+        found = external_patches(ROOT / 'patches', '01.60', 'CUSA11126')
+        keys = lambda: {key for key, _, _ in external_selection(found, None)}
+        with unittest.mock.patch.dict('os.environ'):
+            __import__('os').environ.pop('BB_PRIVATE_SESSION', None)
+            self.assertFalse(keys() & set(patches.PRIVATE_PATCHES))
+            __import__('os').environ['BB_PRIVATE_SESSION'] = '1'
+            self.assertLessEqual(set(patches.PRIVATE_PATCHES), keys())
 
     def test_out_of_segment_patch_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

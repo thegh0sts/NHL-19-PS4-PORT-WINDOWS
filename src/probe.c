@@ -537,6 +537,129 @@ static void game_log_install(unsigned char *base, Segment *segments, uint64_t ns
     if (hooked) printf("Game log (BB_GAME_LOG): %u of %u loggers hooked; the game's own debug messages are printed as \"Game log:\" lines\n",
                        hooked, (unsigned)count);
 }
+/* BB_GAME_CALLS=<text file>: logs calls of the game's own functions, for finding out how far a step of
+ * the game gets. One function a line: its text address and a name ("0x34cdac0 start search"); # starts
+ * a comment. Each call prints the first six arguments and the callers (return addresses, by the rbp
+ * chain); the first 20 calls of a function, then each power of two. A function's entry jumps to a thunk
+ * that logs, runs the moved instructions and continues, so only entries whose first 13 bytes or more
+ * are pushes, register moves and "sub rsp" can be hooked; the others are named and left alone. */
+enum { GAME_CALL_THUNK = 288, GAME_CALL_MOVED = 24, GAME_CALLS_FIRST = 20 };
+typedef struct { uint64_t text; char name[64]; unsigned long long count; } GameCall;
+static GameCall *game_calls;
+static unsigned char *game_call_thunks, *game_calls_base;
+static size_t game_call_thunk_bytes;
+static Segment *game_call_segments;
+static uint64_t game_call_segment_count;
+/* The length of the movable instructions at p that cover the 13-byte jump; 0: not movable. */
+static size_t game_call_prologue(const unsigned char *p) {
+    size_t n = 0;
+    while (n < 13) {
+        const unsigned char *q = p + n;
+        if (q[0] >= 0x50 && q[0] <= 0x57) n += 1;                                        /* push r64 */
+        else if (q[0] == 0x41 && q[1] >= 0x50 && q[1] <= 0x57) n += 2;                   /* push r8-r15 */
+        else if (q[0] >= 0x48 && q[0] <= 0x4f && (q[1] == 0x89 || q[1] == 0x8b) && q[2] >= 0xc0) n += 3; /* mov r,r */
+        else if (q[0] == 0x48 && q[1] == 0x83 && q[2] == 0xec) n += 4;                   /* sub rsp, imm8 */
+        else if (q[0] == 0x48 && q[1] == 0x81 && q[2] == 0xec) n += 7;                   /* sub rsp, imm32 */
+        else return 0;
+    }
+    return n <= GAME_CALL_MOVED ? n : 0;
+}
+static const char *game_call_text(uint64_t value, char *out, size_t cap) {
+    const uint64_t at = value - (uint64_t)(uintptr_t)game_calls_base;
+    size_t n = 0;
+    if (cap > 80) cap = 80;
+    while (n + 1 < cap && mapped(game_call_segments, game_call_segment_count, at + n, 1)) {
+        const char c = (char)game_calls_base[at + n];
+        if (c < 32 || c > 126) break;
+        out[n++] = c;
+    }
+    out[n] = 0;
+    return n > 3 ? out : NULL;
+}
+/* stack: rax, r9, r8, rcx, rdx, rsi, rdi as pushed, then the return address; frame: the caller's rbp. */
+static ABI void game_call_log(uint64_t index, const uint64_t *stack, const uint64_t *frame) {
+    GameCall *call = &game_calls[index];
+    const unsigned long long count = __atomic_add_fetch(&call->count, 1, __ATOMIC_RELAXED);
+    if (count > GAME_CALLS_FIRST && (count & (count - 1))) return;
+    const uint64_t base = (uint64_t)(uintptr_t)game_calls_base;
+    char line[1200], text[80];
+    int n = snprintf(line, sizeof line, "Game call: %s 0x%" PRIx64 " #%llu (", call->name, call->text, count);
+    for (int i = 0; i < 6; ++i) {
+        const uint64_t value = stack[6 - i];
+        const char *words = game_call_text(value, text, sizeof text);
+        n += words ? snprintf(line + n, sizeof line - (size_t)n, "%s\"%s\"", i ? ", " : "", words)
+                   : snprintf(line + n, sizeof line - (size_t)n, "%s0x%" PRIx64, i ? ", " : "", value);
+    }
+    n += snprintf(line + n, sizeof line - (size_t)n, ") from");
+    uint64_t back = stack[7];
+    const uint64_t *below = stack;
+    for (int i = 0; i < 10; ++i) {
+        if (!mapped(game_call_segments, game_call_segment_count, back - base, 1)) break;
+        n += snprintf(line + n, sizeof line - (size_t)n, " %" PRIx64, back - base);
+        if (((uintptr_t)frame & 7) || frame <= below || (uintptr_t)frame - (uintptr_t)below > 32768) break;
+        below = frame; back = frame[1]; frame = (const uint64_t *)(uintptr_t)frame[0];
+    }
+    printf("%s\n", line);
+}
+static void game_calls_install(unsigned char *base, Segment *segments, uint64_t ns) {
+    const char *path = getenv("BB_GAME_CALLS");
+    if (!path || !*path) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("Game calls (BB_GAME_CALLS): cannot read %s\n", path); return; }
+    enum { MOST = 512 };
+    game_calls = calloc(MOST, sizeof *game_calls);
+    game_call_segments = malloc((size_t)ns * sizeof *segments);
+    if (!game_calls || !game_call_segments) fail("out of memory (BB_GAME_CALLS)");
+    memcpy(game_call_segments, segments, (size_t)ns * sizeof *segments);
+    game_call_segment_count = ns; game_calls_base = base;
+    game_call_thunk_bytes = round_page(MOST * GAME_CALL_THUNK);
+    game_call_thunks = allocate(game_call_thunk_bytes);
+    char row[256];
+    size_t hooked = 0, left = 0;
+    while (hooked < MOST && fgets(row, sizeof row, f)) {
+        char *name;
+        const uint64_t text = strtoull(row, &name, 0);
+        if (row[0] == '#' || name == row || !text) continue;
+        name += strspn(name, " \t"); name[strcspn(name, "\r\n#")] = 0;
+        unsigned char *entry = base + text;
+        const size_t moved = mapped(segments, ns, text, GAME_CALL_MOVED + 8) ? game_call_prologue(entry) : 0;
+        if (!moved) { printf("Game calls: 0x%" PRIx64 " %s cannot be hooked\n", text, name); ++left; continue; }
+        GameCall *call = &game_calls[hooked];
+        call->text = text; snprintf(call->name, sizeof call->name, "%s", *name ? name : "?");
+        unsigned char *t = game_call_thunks + hooked * GAME_CALL_THUNK, *p = t;
+        const uint64_t index = hooked;
+        const uintptr_t handler = (uintptr_t)game_call_log, back = (uintptr_t)(entry + moved), thunk = (uintptr_t)t;
+        static const unsigned char head[] = {
+            0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51, 0x50, /* push rdi rsi rdx rcx r8 r9 rax: rsp 16-aligned */
+            0x48, 0x89, 0xe6, 0x48, 0x89, 0xea,                   /* mov rsi,rsp; mov rdx,rbp */
+            0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00};            /* sub rsp,0x80 */
+        p = game_log_emit(p, head, sizeof head);
+        for (int i = 0; i < 8; ++i) { /* movdqu [rsp+16i], xmm_i */
+            const unsigned char x[] = {0xf3, 0x0f, 0x7f, (unsigned char)(0x44 | i << 3), 0x24, (unsigned char)(16 * i)};
+            p = game_log_emit(p, x, sizeof x);
+        }
+        *p++ = 0x48; *p++ = 0xbf; memcpy(p, &index, 8); p += 8;   /* movabs rdi, index */
+        *p++ = 0x48; *p++ = 0xb8; memcpy(p, &handler, 8); p += 8; /* movabs rax, handler */
+        *p++ = 0xff; *p++ = 0xd0;                                 /* call rax */
+        for (int i = 0; i < 8; ++i) { /* movdqu xmm_i, [rsp+16i] */
+            const unsigned char x[] = {0xf3, 0x0f, 0x6f, (unsigned char)(0x44 | i << 3), 0x24, (unsigned char)(16 * i)};
+            p = game_log_emit(p, x, sizeof x);
+        }
+        static const unsigned char tail[] = {0x48, 0x81, 0xc4, 0x80, 0x00, 0x00, 0x00, /* add rsp,0x80 */
+                                             0x58, 0x41, 0x59, 0x41, 0x58, 0x59, 0x5a, 0x5e, 0x5f}; /* pop in reverse */
+        p = game_log_emit(p, tail, sizeof tail);
+        p = game_log_emit(p, entry, moved);
+        *p++ = 0x49; *p++ = 0xbb; memcpy(p, &back, 8); p += 8;    /* movabs r11, entry + moved */
+        *p++ = 0x41; *p++ = 0xff; *p++ = 0xe3;                    /* jmp r11 */
+        if (p - t > GAME_CALL_THUNK) fail("game call thunk too long");
+        entry[0] = 0x49; entry[1] = 0xbb; memcpy(entry + 2, &thunk, 8); /* movabs r11, thunk */
+        entry[10] = 0x41; entry[11] = 0xff; entry[12] = 0xe3;           /* jmp r11 */
+        memset(entry + 13, 0x90, moved - 13);
+        ++hooked;
+    }
+    fclose(f);
+    printf("Game calls (BB_GAME_CALLS): %zu functions logged, %zu could not be hooked\n", hooked, left);
+}
 static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argument) {
     if (id >= import_count) fail("bad import trap index");
     printf("STOP: first unsupported PS4 import: %s (index %u)\n", names[id], id);
@@ -1020,6 +1143,8 @@ int main(int argc, char **argv) {
     }
     game_log_install(image, segments, ns);
     if (game_log_thunk) protect(game_log_thunk, page_size, 5);
+    game_calls_install(image, segments, ns);
+    if (game_call_thunks) protect(game_call_thunks, game_call_thunk_bytes, 5);
     protect(traps, round_page((import_count + 1) * 32), 5);
     if (trace_stubs) protect(trace_stubs, round_page((import_count + 1) * TRACE_STUB), 5);
     protect(image, round_page(size), 0);

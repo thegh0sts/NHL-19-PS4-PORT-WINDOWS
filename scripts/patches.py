@@ -20,6 +20,9 @@ BB_RENDER=1440 or 2160 (the launcher's Game resolution) adds that size's patch (
 ones chosen; Overtime online allows it. A line with Empty="true" (added code) is written only where the
 executable has nothing: one value of 0x00, 0x90 or 0xCC.
 
+BB_PRIVATE_SESSION=1 (the launcher's Host server and Join server) adds PRIVATE_PATCHES: what the game
+needs to find a friend on tools/nhl19_server.py. It has no effect in Overtime online.
+
 Overtime online (--profile overtime, or BB_ONLINE_PROFILE=overtime): the patch set Puck Peak Overtime's
 players run (OVERTIME_ONLINE_PATCHES) is applied whole, or nothing starts: a missing or failing patch
 is an error, not a skipped patch. Of the launcher's own choices only patches that stay on this PC
@@ -78,6 +81,9 @@ OVERTIME_LOCAL_ONLY=('Resolution 2560x1440 (Kravickas)','Resolution 1280x720 (Kr
                      'Ones: two players can start a match','C32: 32 clubs in Classic Franchise and Season')
 RENDER_PATCHES={'1440':'NHL19-Resolution.xml/Resolution 2560x1440 (Kravickas)',
                 '2160':'NHL19-Resolution.xml/Resolution 3840x2160 (Kravickas)'}
+# A private session on our own server (docs/nhl19-online.md): every player needs the same ones.
+PRIVATE_PATCHES=("NHL19-Private.xml/Online roster: the game's own",
+                 "NHL19-Private.xml/Online search: without EA's ping measurement")
 # NHL 19 1.60 host strings (address -> characters it holds before the NUL): the Blaze redirector
 # host, then the Nucleus accounts, gateway and sign-in base URLs.
 OVERTIME_REDIRECTOR_SLOT=('0x51DCCFF',29)
@@ -197,6 +203,8 @@ def external_selection(found, config, ini=None):
     render=RENDER_PATCHES.get(os.environ.get('BB_RENDER',''))
     if render:
         enabled-=set(RENDER_PATCHES.values()); enabled.add(render); disabled.discard(render)
+    if os.environ.get('BB_PRIVATE_SESSION')=='1':
+        enabled|=set(PRIVATE_PATCHES); disabled-=set(PRIVATE_PATCHES)
     for key,patch in GAME_PATCH_KEYS.items():
         if (ini or {}).get(key)=='1': enabled.add(patch); disabled.discard(patch)
     return [(key,path,meta) for key,path,meta in found

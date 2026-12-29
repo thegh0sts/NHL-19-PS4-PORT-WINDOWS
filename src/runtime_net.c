@@ -57,6 +57,7 @@ typedef int HostSocket;
 static int online = -1;
 static char server_host[256];
 static uint32_t server_addr; /* network order */
+static uint32_t own_address; /* BB_LOCAL_ADDRESS, network order; 0: not set */
 static int net_log;
 static uint64_t net_trace_size;
 static int overtime; /* BB_ONLINE_PROFILE=overtime */
@@ -153,6 +154,16 @@ static void configure(void) {
             server_addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr;
             freeaddrinfo(res);
         }
+    }
+    /* BB_LOCAL_ADDRESS=127.0.0.2: this copy of the game has an address of its own, reported to the
+     * game and used for its sockets. For two copies on one PC, which otherwise want the same port
+     * (UDP 3659) at the same address; all of 127.x.x.x belongs to this PC. */
+    const char *own = getenv("BB_LOCAL_ADDRESS");
+    if (own && *own) {
+        if (inet_pton(AF_INET, own, &a) == 1 && a.s_addr) {
+            own_address = a.s_addr;
+            printf("Online: this copy's own address is %s (BB_LOCAL_ADDRESS)\n", own);
+        } else printf("Online: BB_LOCAL_ADDRESS=%s is not an address; ignored\n", own);
     }
     const char *log = getenv("BB_NET_LOG");
     net_log = log && *log ? atoi(log) : 1;
@@ -281,7 +292,8 @@ static ABI int32_t net_bind(int id, const void *addr, uint32_t len) {
     struct sockaddr_in h; to_host(addr, &h);
     /* The game binds to the address netctl reported; listen on every interface instead so the
      * local server (loopback) and the other player (LAN) both reach the socket. */
-    if (h.sin_addr.s_addr == local_address()) h.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (h.sin_addr.s_addr == local_address()) h.sin_addr.s_addr = own_address ? own_address : htonl(INADDR_ANY);
+    else if (own_address && h.sin_port && h.sin_addr.s_addr == htonl(INADDR_ANY)) h.sin_addr.s_addr = own_address;
     const int r = bind(k->s, (struct sockaddr *)&h, sizeof h);
     LOG("bind %d %s -> %d", id, addr_text(addr), r);
     return r == 0 ? 0 : fail(host_errno());
@@ -782,6 +794,7 @@ static uint32_t local_address(void) {
     /* The address the other player reaches this PC at. With the server on this PC (127.0.0.1)
      * that is the LAN interface, not loopback; the game announces it to the peer. */
     static uint32_t cached;
+    if (own_address) return own_address;
     if (cached) return cached;
     cached = route_source(server_addr);
     if (!cached || is_loopback(cached)) {
@@ -1095,7 +1108,9 @@ static void profile_json(char *out, size_t cap, const char *ids) {
         if (*p == ',') ++p;
         if (!k) break;
         unsigned long long id = strtoull(tok, NULL, 10);
-        const char *name = id == account_id() ? own_name() : peer_name();
+        /* The local player as the server knows it (np_online_id): "Player_1", not "Player 1". */
+        char own[20]; online_id(own);
+        const char *name = id == account_id() ? own : peer_name();
         n += (size_t)snprintf(out + n, cap - n,
             "%s{\"accountId\":\"%s\",\"onlineId\":\"%s\",\"personalDetail\":{\"displayName\":\"%s\"},"
             "\"avatarUrls\":[{\"size\":\"s\",\"avatarUrl\":\"https://accounts.ea.com/psn-avatar/%s/s.png\"},"

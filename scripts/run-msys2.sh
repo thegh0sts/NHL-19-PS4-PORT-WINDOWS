@@ -106,6 +106,7 @@ if [[ $profile == nhl19 ]]; then
     else echo "run-msys2: NHL 19: flip rate $BB_FLIP_RATE"; fi
 fi
 
-echo "run-msys2: starting $exe (log: $out/run.txt)"
+log=${BB_RUN_LOG:-$out/run.txt}  # another file for a second copy (scripts/run-private.sh)
+echo "run-msys2: starting $exe (log: $log)"
 "$exe" "$out/boot-linked.bin" --import-names "$out/import_names.txt" --content-profile "$out/content.bin" \
-    "${patch_args[@]}" --app0 "$game" --user "${BB_USER_DIR:-user}" --timeout "${BB_TIMEOUT:-0}" "$@" 2>&1 | tee "$out/run.txt"
+    "${patch_args[@]}" --app0 "$game" --user "${BB_USER_DIR:-user}" --timeout "${BB_TIMEOUT:-0}" "$@" 2>&1 | tee "$log"

@@ -400,6 +400,7 @@ struct Settings {
     char player[17] = "";
     char shadnet_id[17] = "", shadnet_password[128] = "";  // Overtime online: the player's ShadNet account
     char join_address[256] = "", host_address[64] = "";    // Join / Host server (Windows)
+    char welcome_text[401] = "", welcome_box[201] = "";    // Host server: the words of the game's welcome screen
     int language = 0, render = 0, display = 0, fps = 5, upscaler = 0, sharpness = 2;
 #ifdef _WIN32
     int present = 2;  // Immediate: the Windows launcher's default
@@ -428,6 +429,8 @@ struct Settings {
         SDL_strlcpy(shadnet_password, PasswordFromIni(ini.Get("shadnet_password")).c_str(), sizeof shadnet_password);
         SDL_strlcpy(join_address, ini.Get("online_server").c_str(), sizeof join_address);
         SDL_strlcpy(host_address, ini.Get("host_address").c_str(), sizeof host_address);
+        SDL_utf8strlcpy(welcome_text, ini.Get("welcome_text").c_str(), sizeof welcome_text);
+        SDL_utf8strlcpy(welcome_box, ini.Get("welcome_box").c_str(), sizeof welcome_box);
         language = IndexOf(kLanguageIds, Count(kLanguageIds), ini.Get("language"), 0);
         render = RenderOf(ini);
         display = ini.GetInt("display", 0, Count(kDisplayNames));
@@ -469,6 +472,8 @@ struct Settings {
         if (!online_mode.empty()) ini.Set("online_mode", online_mode);
         ini.Set("online_server", join_address);
         ini.Set("host_address", host_address);
+        ini.Set("welcome_text", welcome_text);
+        ini.Set("welcome_box", welcome_box);
         ini.Set("shadnet_id", shadnet_id);
         ini.Set("shadnet_password", PasswordToIni(shadnet_password));
         ini.Set("dark", dark ? "1" : "0");
@@ -2127,6 +2132,9 @@ private:
             FieldRow("ShadNet password", kept, settings_.shadnet_password, sizeof settings_.shadnet_password, "Password", ImGuiInputTextFlags_Password);
         } else if (m == "host") {
             HostRows();
+            FieldRow("Welcome message", "Both players see it when they sign in.", settings_.welcome_text, sizeof settings_.welcome_text,
+                     "The standard text");
+            FieldRow("Welcome tip", "The blue box beside Accept.", settings_.welcome_box, sizeof settings_.welcome_box, "The standard text");
         } else if (m == "join") {
             FieldRow("Host's address", "Shown in your friend's launcher.", settings_.join_address, sizeof settings_.join_address,
                      "e.g. 192.168.1.20", ImGuiInputTextFlags_CharsNoBlank);
@@ -2380,6 +2388,8 @@ private:
             {"ShadNet password", "Only used to sign in to ShadNet. It stays on this PC and is never saved in a profile, so profiles are safe to share."},
             {"Your address", "Your friend connects to this address. Pick the LAN one on the same home network, or a VPN one such as Tailscale over the internet."},
             {"Give your friend", "Send this address to your friend. They choose Join server and type it in."},
+            {"Welcome message", "The text of the game's Connect with the NHL screen. Leave it empty for the standard text. The title and buttons stay the game's own."},
+            {"Welcome tip", "The text in the blue box beside Accept on the same screen. Leave it empty for the standard text."},
             {"Host's address", "The address your friend sees under Give your friend. They press Play first, then you do."},
             {"Player 1 controller", "Automatic picks a connected controller for you. Choose one by name if you have more than one."},
             {"Game language", "The language the game starts in. These are the ones " GAME_NAME " has."},
