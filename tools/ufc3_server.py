@@ -232,6 +232,10 @@ def ufc_notifications(request) -> bytes:
 
 
 asking = None  # the signed-in player whose request a handler is answering
+class Refused(Exception):
+    """Raised by a handler: the request is answered with a Blaze error instead of a reply."""
+
+
 HANDLERS = {
     (UTIL, 0x7): preauth_reply,
     (UTIL, 0x1): client_config_reply,
@@ -368,7 +372,14 @@ async def blaze(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
                         continue
                 else:
                     asking = session[0] if session else None  # for handlers that need the player
-                    payload = handler(request) if handler else b''
+                    try:
+                        payload = handler(request) if handler else b''
+                    except Refused as reason:
+                        writer.write(Frame(frame.component, frame.command, frame.msg_num, ERROR_REPLY,
+                                           metadata=encode_struct(Struct(ERRC=(INT, ufc3_games.ERR_SYSTEM)))).encode())
+                        print(f'{stamp()} blaze: refused {frame.component:#x} {frame.command:#x}: {reason}', flush=True)
+                        await writer.drain()
+                        continue
                 writer.write(Frame(frame.component, frame.command, frame.msg_num, REPLY, payload).encode())
                 send_game_notes(notes)
                 notes = []

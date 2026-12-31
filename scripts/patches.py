@@ -83,7 +83,8 @@ RENDER_PATCHES={'1440':'NHL19-Resolution.xml/Resolution 2560x1440 (Kravickas)',
                 '2160':'NHL19-Resolution.xml/Resolution 3840x2160 (Kravickas)'}
 # A private session on our own server (docs/nhl19-online.md): every player needs the same ones.
 PRIVATE_PATCHES=("NHL19-Private.xml/Online roster: the game's own",
-                 "NHL19-Private.xml/Online search: without EA's ping measurement")
+                 "NHL19-Private.xml/Online search: without EA's ping measurement",
+                 "NHL19-Private.xml/Online match: set up without PSN profiles")
 # NHL 19 1.60 host strings (address -> characters it holds before the NUL): the Blaze redirector
 # host, then the Nucleus accounts, gateway and sign-in base URLs.
 OVERTIME_REDIRECTOR_SLOT=('0x51DCCFF',29)

@@ -259,6 +259,15 @@ class BlazeSessionTests(unittest.IsolatedAsyncioTestCase):
                                              (0, len(failure.metadata), 4, command))
                             self.assertEqual(encoded[13], 0x60)  # Fire2 ERROR_REPLY, not an empty success.
                             self.assertFalse(ufc3_server.ufc3_games.SEARCHES)
+                    # A handler that refuses: the same error, and the connection stays.
+                    def refuse(request):
+                        raise ufc3_server.Refused('test')
+                    with patch.dict(ufc3_server.HANDLERS, {(0x1c, 7): refuse}):
+                        writer.write(Frame(0x1c, 7, 49, MESSAGE).encode())
+                        await writer.drain()
+                        failure = await read_frame(reader)
+                    self.assertEqual((failure.msg_type, failure.msg_num, failure.payload), (ERROR_REPLY, 49, b''))
+                    self.assertEqual(decode_struct(failure.metadata)[0]['ERRC'], (INT, 0x40010000))
                     writer.write(Frame(9, 8, 48, MESSAGE).encode())
                     await writer.drain()
                     self.assertEqual((await read_frame(reader)).msg_type, REPLY)

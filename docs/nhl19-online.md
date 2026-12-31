@@ -1,6 +1,7 @@
 # NHL 19 online
 
-- **Private sessions** on a server of our own (below): first played on 2026-12-29.
+- **Private sessions** on a server of our own (below): Online Versus since 2026-12-29, Online Shootout and
+  NHL Threes since 2027-01-01.
 - [**Overtime online**](#overtime-online): Puck Peak Overtime's community servers.
 
 ## Private sessions (Host server / Join server)
@@ -9,8 +10,9 @@ One player hosts `tools/nhl19_server.py` (the launcher's Host server does it), a
 host's address. The server only brings the two together: the match itself runs directly between the two
 PCs (UDP 3659). No EA and no Overtime server is used.
 
-**State:** two copies on one PC found each other, connected directly and played a match (2026-12-29).
-Not tested: two PCs, a full game to its end (result, stats, rematch), long sessions.
+**State (2027-01-01):** two copies on one PC have played Online Versus, Online Shootout and NHL Threes with
+timed periods; a Shootout and a Threes match were played to their end, with the result and the way back to
+the menu, and a second match without a restart. Not tested: two PCs, race to goals, long sessions.
 
 ### How to test
 
@@ -22,10 +24,10 @@ bash scripts/run-private.sh 1    # wait for the main menu before starting the se
 bash scripts/run-private.sh 2
 ```
 
-In both: Online Versus, pick a team, start the game, the second within 60 seconds of the first. Whoever
+In both: the same mode, pick a team, start the game, the second within 60 seconds of the first. Whoever
 starts first is the host of the match. Logs: `out/run-1.txt`, `out/run-2.txt`.
 
-`BB_PRIVATE_SESSION=1` (set by the launcher and by `run-private.sh`) turns on the two patches in
+`BB_PRIVATE_SESSION=1` (set by the launcher and by `run-private.sh`) turns on the three patches in
 `patches/NHL19-Private.xml`; every player needs them.
 
 Ports on the host: TCP 42230, 40443, 40080, 10041, 10744, 10745, 17502, and UDP 17502. Between the
@@ -34,7 +36,15 @@ players: UDP 3659.
 ### What the server has to get right
 
 - **Lobby rules** (component 0x818, command 1): `ORDR` 0 and `OTMR` 0, else there is no Ready.
-- **Match type** (0x818, command 5): `ONLINE_PLAYNOW_CASUAL_H2H`; a wrong name freezes the search.
+- **Match type** (0x818, command 5), by the lobby's number: 1 `ONLINE_PLAYNOW_CASUAL_H2H`, 2
+  `ONLINE_SHOOTOUT_COMPETITIVE`, 18 `GM3ON3_TIMEDPERIODS_OTP`, 19 `GM3ON3_RACEGOALS_OTP`; a wrong name
+  freezes the search.
+- **NHL Threes** needs three things more. `OPME` 1 in the lobby rules: players and arena are picked after the
+  two have met, and only then does the game tell its screens what changed. `OUGS` 1 and the five
+  `NHL_Stipulation*` attributes in the match: without rules both games read from address 0 for good. And
+  the patch "Online match: set up without PSN profiles".
+- **Recent Games** (0x1c, commands 7 and 8) and **Stats Central** (0x7, command 0x11) are refused with an
+  error. An empty reply froze the first and left the second loading.
 - **Match request** (GameManager 0x10): game mode, roster code, tuner code and matchup hash must be the
   same for both.
 - **Connection statistics** (`NETWORK_*` settings): without them both games crash, dividing by 0 (0x2551d57).

@@ -84,7 +84,13 @@ A private 1v1 between two PCs (**test feature**). One player hosts, the other jo
 
 **3. Friend:** choose **Join server**, type in the host's address and press **Play**, after the host has.
 
-**4. In the game, both:** open Online Versus, pick a team and start the game. The second player has to do it within 60 seconds of the first. You then find each other.
+**4. In the game, both:** open the same mode, pick a team and start the game. The second player has to do it within 60 seconds of the first. You then find each other.
+
+- **Online Versus** and **Online Shootout**: that's all.
+- **NHL Threes**, timed periods: once you've found each other, both pick players and press ready, one of you picks the arena, then both press ready again. Money pucks are on.
+- **NHL Threes**, race to goals: set up, but nobody has played it yet. Tell us how it goes.
+
+**Recent Games and Stats Central show an error** on a private server: it keeps no records. Close the message and carry on.
 
 **Your own welcome text (optional):** the host can fill in **Welcome message** and **Welcome tip**. Both players see them on the game's "Connect with the NHL" screen when they sign in. Left empty, the standard text is shown.
 

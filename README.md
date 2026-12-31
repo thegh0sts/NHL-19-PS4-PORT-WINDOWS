@@ -38,7 +38,7 @@ and HUD drawn, at 60 FPS on a modern PC. Most other modes haven't been tested ye
 | Saves | Profile and game-mode saves work, without the low-storage warning (since v0.2.1) |
 | Controller | Working (one local player for now) |
 | Local multiplayer (several controllers) | Not yet |
-| Online play | Online Versus on Overtime's community servers, with a ShadNet account (see [Online](#online)) |
+| Online play | Online Versus on Overtime's community servers, with a ShadNet account; private 1v1 against a friend in Online Versus, Online Shootout and NHL Threes (test) (see [Online](#online)) |
 | Trophies | Recorded locally |
 | Intel CPUs | Working: the game's AMD-only SSE4a instructions are emulated |
 | Linux | Test builds only, not tested by the developer (see [Linux](#linux-test-builds)) |
@@ -176,8 +176,10 @@ With **Online play** set to **Offline**, the game behaves like a PS4 that can't 
 offline.
 
 **Host server** and **Join server** are for a private game against a friend, on a small server that
-runs on the host's PC. No EA or Overtime server is involved. This is **new and barely tested**: so far
-it has only been played between two copies on one PC. How to try it is in
+runs on the host's PC. No EA or Overtime server is involved. You can play **Online Versus**,
+**Online Shootout** and **NHL Threes** (timed periods), one against one. This is a **test feature**:
+so far it has only been played between two copies on one PC. Both players need the same version. Recent
+Games and Stats Central show an error there, as no records are kept. How to try it is in
 [`packaging/windows/README-Windows.md`](packaging/windows/README-Windows.md#host-or-join-a-private-online-session),
 and the technical side in [`docs/nhl19-online.md`](docs/nhl19-online.md).
 

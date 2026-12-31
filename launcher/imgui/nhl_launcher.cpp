@@ -2371,7 +2371,7 @@ private:
             "Almost 6 times the pixels of 900p, drawn by the game itself, not upscaled. Needs a very strong graphics card with well over 4 GB of memory, and about 4 GB more PC memory. If it stutters or won't start, try 1440p. " GAME_RENDER_CREDIT};
         if (title == "Game resolution") return sizes[settings_.render];
 #ifdef _WIN32
-        if (title == "Online play") return "Overtime online plays the community on Puck Peak's servers. Host server and Join server are for a private game between two PCs.";
+        if (title == "Online play") return "Overtime online plays the community on Puck Peak's servers. Host server and Join server are for a private game between two PCs: Online Versus, Online Shootout or NHL Threes.";
 #else
         if (title == "Online play") return "Overtime online plays the community on Puck Peak's servers.";
 #endif

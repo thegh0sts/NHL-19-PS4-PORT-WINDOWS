@@ -32,4 +32,15 @@
       <Line Type="bytes" Address="0x3400B8B" Relocate="false" Signature="80 78 29 00 74 29" Value="807829006690"/>
     </PatchList>
   </Metadata>
+  <!-- Setting up a found match (the lobby's configure step, 0x2568600) first asks PSN for the two players'
+       profiles again and refuses a second request while that runs ("Internal error", shown as "Failed to
+       retrieve data"). NHL Threes asks twice within moments, as every change in the lobby makes its menu
+       ask again. Our PSN stand-in's profiles are not kept by the game, so they are asked for each time;
+       with nothing to ask for the step is done at once. The jump for that (0x25687fc: jle 0x25688b0)
+       is always taken. Only names and avatars come from those profiles. -->
+  <Metadata Name="Online match: set up without PSN profiles" AppVer="01.60" AppElf="eboot.bin" isEnabled="false">
+    <PatchList>
+      <Line Type="bytes" Address="0x29687FA" Relocate="false" Signature="85 C0 0F 8E AE 00 00 00" Value="85C090E9AE000000"/>
+    </PatchList>
+  </Metadata>
 </Patch>
