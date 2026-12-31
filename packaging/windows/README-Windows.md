@@ -76,7 +76,7 @@ Entertainment or the UFC. GPL-2.0-or-later; third-party licences are in `license
 
 ## Host or join a private online session
 
-A private 1v1 between two PCs (**test feature**). One player hosts, the other joins. Both need the same version of this port, NHL 19 (CUSA11126) with update 1.60, and **different player names**.
+A private 1v1 between two PCs (**beta**). One player hosts, the other joins. Both need the same version of this port, NHL 19 (CUSA11126) with update 1.60, and **different player names**.
 
 **1. Connect the two PCs.** On the same home network there is nothing to do. Over the internet, install Tailscale (or another VPN) on both PCs first.
 
